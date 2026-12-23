@@ -58,9 +58,10 @@ test('full: a slice the project outgrew is not reported, and the summary says wh
     Object.assign(window, { studio, heard });
     studio.on('sliced', () => heard.push('sliced')); studio.on('change', () => heard.push('change'));
     await studio.open('block.obj', new TextEncoder().encode('v 0 0 0\nv 60 0 0\nv 60 60 0\nv 0 60 0\nv 0 0 60\nv 60 0 60\nv 60 60 60\nv 0 60 60\nf 1 4 3 2\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n'));
-    return (await studio.summary()).printing;
+    const { printing, objects } = await studio.summary();
+    return { printing, copies: objects.map((o) => o.copies) };
   });
-  expect(printing).toEqual([0]);
+  expect(printing).toEqual({ printing: [0], copies: [1] });
   const studio = page.frameLocator('iframe'), slice = studio.getByRole('button', { name: 'Slice plate 1' });
   await slice.click();
   await expect(studio.getByRole('button', { name: 'Stop' })).toBeVisible();

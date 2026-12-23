@@ -7,7 +7,8 @@ export interface StudioSummary {
   /** The plates with something to print, counted from 0. */
   printing: number[]; problems: string[]; canSlice: boolean;
   filaments: { preset: string; colour: string }[];
-  objects: { id: number; name: string; settings: Record<string, string>; parts: { id: number; name: string; type: string; settings: Record<string, string> }[] }[];
+  /** `copies` counts the ones that print. */
+  objects: { id: number; name: string; copies: number; settings: Record<string, string>; parts: { id: number; name: string; type: string; settings: Record<string, string> }[] }[];
 }
 export type StudioShape = 'cube' | 'cylinder' | 'sphere' | 'cone';
 export interface StudioCalls {
