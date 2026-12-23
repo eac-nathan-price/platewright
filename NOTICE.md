@@ -1,6 +1,6 @@
 # Notices
 
-Platewright is an independent project. It is not made, endorsed or supported by Bambu Lab.
+Thin Slice is an independent project. It is not made, endorsed or supported by Bambu Lab.
 
 `engine/bambu-slicer.js` and `engine/bambu-slicer.wasm` are an unmodified WebAssembly build of
 Bambu Studio's command-line slicer (GNU AGPL-3.0; copyright Bambu Lab and the PrusaSlicer and

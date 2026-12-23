@@ -1,4 +1,4 @@
-# Platewright
+# Thin Slice
 
 A 3D print studio that runs in the browser: arrange parts on build plates, give any part or volume
 its own settings, slice on your own computer and preview the result. It can be used headless, so
@@ -17,7 +17,7 @@ In another application, serve `dist/app/` from your own origin and import the sm
 studio runs in a frame of its own, showing or hidden:
 
 ```ts
-import { connectStudio } from 'platewright';
+import { connectStudio } from 'thin-slice';
 const studio = await connectStudio(host, { base: '/studio/', headless: true });
 await studio.open('part.stl', bytes);
 const { plates, file } = await studio.slice();

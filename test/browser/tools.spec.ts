@@ -96,3 +96,14 @@ test('changes a filament’s own settings, and puts them back', async ({ page })
   await page.getByRole('button', { name: 'Back to process settings' }).click();
   await expect(page.getByLabel('Process preset')).toBeVisible();
 });
+
+test('keeps every tool readable in a narrow window, with the open tool’s own bar below them', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await page.getByRole('button', { name: 'Paint', exact: true }).click();
+  const tools = page.getByRole('toolbar', { name: 'Tools' }), paint = page.getByRole('toolbar', { name: 'Paint' });
+  const cut = await tools.locator('button, select').evaluateAll((all) => all.filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent));
+  expect(cut).toEqual([]);
+  const above = (await tools.boundingBox())!, below = (await paint.boundingBox())!;
+  expect(below.y).toBeGreaterThanOrEqual(above.y + above.height);
+  await shot(page, 'narrow');
+});

@@ -1,5 +1,5 @@
 {
-  "name": "platewright",
+  "name": "thin-slice",
   "version": "0.1.0",
   "description": "A 3D print studio that runs in the browser: arrange plates, edit modifier volumes, slice and preview. Usable with its own interface or headless.",
   "private": true,

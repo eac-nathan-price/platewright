@@ -21,7 +21,7 @@ test('slices a cube, then the same cube with a dense modifier inside, and previe
   await shot(page, 'preview');
   await page.getByLabel('Top layer').fill('40');
   await expect(page.locator('.layers output')).toContainText('Layer 41');
-  await page.locator('.pw canvas').focus(); await page.keyboard.press('f');
+  await page.locator('.studio canvas').focus(); await page.keyboard.press('f');
   await shot(page, 'preview-layer');
   await page.getByRole('tab', { name: 'Prepare' }).click();
   await page.getByLabel('Add volume').selectOption({ label: 'Modifier' });
@@ -40,7 +40,7 @@ test('moves by dragging, undoes it, fills plates by arranging, and reopens a sav
   await page.getByLabel('Add shape').selectOption({ label: 'Cylinder' });
   const x = page.getByLabel('Position X');
   await expect(x).toHaveValue('128');
-  const from = await page.evaluate(() => { const r = document.querySelector('.pw canvas')!.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+  const from = await page.evaluate(() => { const r = document.querySelector('.studio canvas')!.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
   // The red handle starts at the selected part and points along X.
   let moved = false;
   for (const dy of [0, 6, 12, -6, 18]) {

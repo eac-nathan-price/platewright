@@ -5,7 +5,7 @@ import { canSlice } from './engine/browser';
 export function awaitParent(): Promise<MessagePort> {
   return new Promise((resolve) => {
     const listen = (event: MessageEvent) => {
-      if (event.source !== parent || event.origin !== location.origin || event.data?.type !== 'platewright:connect' || !event.ports[0]) return;
+      if (event.source !== parent || event.origin !== location.origin || event.data?.type !== 'thin-slice:connect' || !event.ports[0]) return;
       removeEventListener('message', listen);
       resolve(event.ports[0]);
     };

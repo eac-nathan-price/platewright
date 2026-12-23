@@ -65,7 +65,7 @@ export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioP
         : { delete: remove, backspace: remove, m: () => setTool('move'), r: () => setTool('rotate'), s: () => setTool('scale'), n: () => setTool('paint'), c: () => setTool('cut'), t: () => setTool('text'), u: () => setTool('measure'), a: () => attempt(() => session.arrange()), escape: () => select(undefined), f: () => view.current?.focus(), 0: () => view.current?.view('home', plate), 1: () => view.current?.view('top', plate), 2: () => view.current?.view('front', plate), 3: () => view.current?.view('left', plate), 4: () => view.current?.view('right', plate) }[k];
       if (run) { e.preventDefault(); run(); }
     };
-    const root = host.current!.closest<HTMLElement>('.pw')!;
+    const root = host.current!.closest<HTMLElement>('.studio')!;
     root.addEventListener('keydown', key);
     return () => root.removeEventListener('keydown', key);
   });
@@ -73,9 +73,9 @@ export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioP
   useEffect(() => { if (filament !== undefined && filament >= project.filaments.length) setFilament(undefined); }, [filament, project.filaments.length]);
 
   return (
-    <div class="pw" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void open(e.dataTransfer?.files ?? null); }}>
+    <div class="studio" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void open(e.dataTransfer?.files ?? null); }}>
       <header>
-        <strong class="brand">Platewright</strong>
+        <strong class="brand">Thin Slice</strong>
         <button onClick={() => files.current?.click()}>Open</button><button onClick={save} disabled={!project.objects.length}>Save</button>
         <button onClick={() => session.undo()} disabled={!session.undoLabel} title={session.undoLabel && `Undo ${session.undoLabel}`}>Undo</button><button onClick={() => session.redo()} disabled={!session.redoLabel}>Redo</button>
         <nav role="tablist"><button role="tab" aria-selected={mode === 'prepare'} onClick={() => setMode('prepare')}>Prepare</button><button role="tab" aria-selected={mode === 'preview'} disabled={!current} onClick={() => setMode('preview')}>Preview</button></nav>
@@ -84,7 +84,7 @@ export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioP
           {project.plates.length > 1 && <button disabled={!canSlice} onClick={() => void slice()}>Slice all</button>}
           <button disabled={!current} onClick={() => sliced && download(`${project.name || 'print'}.gcode.3mf`, sliced.outcome.file)}>Export print file</button>
         </> : <><progress value={progress} aria-label="Slicing" /><button onClick={() => session.cancel()}>Stop</button></>}
-        <button onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : host.current!.closest('.pw')!.requestFullscreen())}>Full screen</button>
+        <button onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : host.current!.closest('.studio')!.requestFullscreen())}>Full screen</button>
         <a href="./source.tar.gz" download title="Free software under the GNU AGPL 3.0. Not made by Bambu Lab.">Source</a>
         <input ref={files} type="file" hidden multiple accept=".stl,.obj,.3mf" aria-label="Open files" onChange={(e) => { void open([...(e.currentTarget.files ?? [])]); e.currentTarget.value = ''; }} />
       </header>
@@ -94,6 +94,7 @@ export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioP
       </aside>
       <main>
         <div class="canvas" ref={host} />
+        <div class="over">
         {mode === 'prepare' && <div class="tools" role="toolbar" aria-label="Tools">
           <Menu label="Add shape" items={SHAPES.map(([name, make]) => [name, () => select({ object: session.addMesh(name, make(), plate) })])} />
           {(['move', 'rotate', 'scale'] as const).map((t) => <button aria-pressed={tool === t} onClick={() => setTool(t)}>{t[0]!.toUpperCase() + t.slice(1)}</button>)}
@@ -107,6 +108,7 @@ export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioP
             : tool === 'measure' ? <MeasureBar view={view.current} />
               : tool === 'text' ? <TextBar session={session} object={object} instance={instance} plate={plate} fail={setNotice} onAdd={(next) => { setNotice(''); select(next); setTool('move'); }} /> : null)}
         {(notice || !canSlice || session.problems().length > 0) && <div class="notice" role="status">{[notice, canSlice ? '' : 'This browser cannot slice here. Use Chrome or Edge.', ...session.problems()].filter(Boolean).map((line) => <p>{line}</p>)}</div>}
+        </div>
         {mode === 'preview' && path && view.current && <Preview key={`${plate}`} path={path} view={view.current} />}
         <footer>
           {project.plates.map((p, i) => <button aria-pressed={i === plate} onClick={() => { setPlate(i); view.current?.view('home', i); }}>{p.name || `Plate ${i + 1}`}{p.locked ? ' (locked)' : ''}</button>)}

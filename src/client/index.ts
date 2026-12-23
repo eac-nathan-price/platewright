@@ -71,7 +71,7 @@ export function connectStudio(host: HTMLElement, options: ConnectOptions): Promi
       else if (data.event) for (const listener of listeners.get(data.event) ?? []) listener(data.value as never);
       else { const entry = waiting.get(data.id); waiting.delete(data.id); if (data.error) entry?.reject(Object.assign(new Error(data.error.message), { name: data.error.name })); else entry?.resolve(data.value as never); }
     };
-    frame.addEventListener('load', () => frame.contentWindow?.postMessage({ type: 'platewright:connect' }, url.origin, [port2]), { once: true });
+    frame.addEventListener('load', () => frame.contentWindow?.postMessage({ type: 'thin-slice:connect' }, url.origin, [port2]), { once: true });
     host.append(frame);
   });
 }
