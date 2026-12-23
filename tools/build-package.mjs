@@ -9,7 +9,7 @@ if (run('git', 'status', '--porcelain').trim()) throw new Error('Commit first: t
 rmSync('dist', { recursive: true, force: true });
 run('pnpm', 'exec', 'vite', 'build', '--logLevel', 'error');
 mkdirSync('dist/client', { recursive: true });
-run('pnpm', 'exec', 'tsc', '--noEmit', 'false', '--declaration', '--outDir', 'dist/client', '--rootDir', 'src/client', '--ignoreConfig', '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler', '--lib', 'ES2023,DOM,DOM.Iterable', '--strict', '--types', '', 'src/client/index.ts');
+run('pnpm', 'exec', 'tsc', '-p', 'tsconfig.client.json');
 copyFileSync('src/client/LICENSE', 'dist/client/LICENSE');
 for (const file of ['LICENSE', 'NOTICE.md']) copyFileSync(file, `dist/app/${file}`);
 run('git', 'archive', '--format=tar.gz', '--prefix=platewright/', '-o', 'dist/app/source.tar.gz', 'HEAD', '--', '.', ':(exclude)engine/bambu-slicer.wasm', ':(exclude)engine/bambu-slicer.js');
