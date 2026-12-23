@@ -9,4 +9,6 @@ export * from './mesh-files';
 export * from './read-project';
 export * from './arrange';
 export * from './gcode';
+export * from './cut';
+export * from './paint';
 export * from './session';

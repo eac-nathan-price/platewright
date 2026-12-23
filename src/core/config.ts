@@ -19,7 +19,11 @@ export function projectConfig(library: PresetLibrary, project: Project): Record<
   const machine = library.resolve('machine', project.printer);
   const process = override(library.resolve('process', project.process), project.settings);
   if (!project.filaments.length) throw new Error('A project needs at least one filament.');
-  const slots = project.filaments.map((slot) => override(library.resolve('filament', slot.preset), slot.settings));
+  const slots = project.filaments.map((slot) => {
+    const preset = library.resolve('filament', slot.preset);
+    // Filament settings are lists; one the preset leaves to the printer has none to lay the edit over.
+    return { ...override(preset, slot.settings), ...Object.fromEntries(Object.entries(slot.settings).filter(([key]) => preset[key] === undefined).map(([key, value]) => [key, [value]])) };
+  });
   const variants = slots.map((slot) => (Array.isArray(slot['filament_extruder_variant']) ? slot['filament_extruder_variant'].length : 1));
   const filament: Preset = {};
   for (const key of new Set(slots.flatMap((slot) => Object.keys(settingsOf(slot))))) {

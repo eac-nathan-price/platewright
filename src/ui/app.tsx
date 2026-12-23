@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks';
 import * as THREE from 'three';
-import { boxMesh, coneMesh, cylinderMesh, instanceBounds, plateGcode, readToolpath, sphereMesh, writeProject, type Mesh, type PartType, type Project, type Settings, type SliceOutcome, type StudioSession, type Toolpath } from '../core';
-import { duration, PAGES, rows, valueAt, type Page } from './settings';
+import { boxMesh, coneMesh, cylinderMesh, filamentsUsed, instanceBounds, plateGcode, readToolpath, sphereMesh, writeProject, type Mesh, type PartType, type Project, type Settings, type SliceOutcome, type StudioSession, type Toolpath } from '../core';
+import { duration, FILAMENT_ROWS, filamentValue, PAGES, rows, valueAt, type Page } from './settings';
+import { CutBar, MeasureBar, PaintBar, TextBar } from './tools';
 import { featureColour, Viewport, type Selection, type Tool } from './viewport';
 
 export interface StudioProps { session: StudioSession; canSlice: boolean; onProgress: (listener: (fraction: number) => void) => void; onSliced?: (outcome: SliceOutcome) => void; onSave?: (name: string, file: Uint8Array) => void }
@@ -17,7 +18,8 @@ function download(name: string, file: Uint8Array): void {
 export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioProps) {
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const [selection, select] = useState<Selection>();
-  const [tool, setTool] = useState<Tool>('move');
+  const [tool, setTool] = useState<Tool | 'paint' | 'cut' | 'measure' | 'text'>('move');
+  const [filament, setFilament] = useState<number>();
   const [plate, setPlate] = useState(0);
   const [mode, setMode] = useState<'prepare' | 'preview'>('prepare');
   const [sliced, setSliced] = useState<{ outcome: SliceOutcome; project: Project }>();
@@ -32,7 +34,7 @@ export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioP
   // Before the first paint: a host can change the project as soon as the studio is mounted.
   useLayoutEffect(() => session.subscribe(() => redraw(0)), [session]);
   useEffect(() => { const v = new Viewport(host.current!, session); view.current = v; v.onselect = select; v.setTool('move'); return () => v.dispose(); }, [session]);
-  useEffect(() => { view.current?.select(selection); }, [selection]);
+  useLayoutEffect(() => { view.current?.select(selection); }, [selection]);
   useEffect(() => { if (plate >= project.plates.length) setPlate(project.plates.length - 1); }, [project.plates.length, plate]);
   useEffect(() => { if (selection && !object) select(undefined); }, [selection, object]);
   useEffect(() => { if (mode === 'preview' && !current) setMode('prepare'); }, [mode, current]);
@@ -45,7 +47,7 @@ export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioP
   const slice = async (only?: number) => {
     const asked = session.project;
     setNotice(''); setProgress(0); onProgress(setProgress);
-    try { const outcome = await session.slice(only); setSliced({ outcome, project: asked }); onSliced?.(outcome); if (session.project === asked) setMode('preview'); }
+    try { const outcome = await session.slice(only); setSliced({ outcome, project: asked }); if (session.project !== asked) return; onSliced?.(outcome); setMode('preview'); }
     catch (error) { if ((error as Error).name !== 'AbortError') setNotice((error as Error).message); }
     finally { setProgress(undefined); }
   };
@@ -60,14 +62,15 @@ export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioP
       const k = e.key.toLowerCase(), command = e.ctrlKey || e.metaKey;
       const run: (() => void) | undefined = command
         ? { z: () => (e.shiftKey ? session.redo() : session.undo()), y: () => session.redo(), o: () => files.current?.click(), s: save, d: copy, r: () => void slice(plate) }[k]
-        : { delete: remove, backspace: remove, m: () => setTool('move'), r: () => setTool('rotate'), s: () => setTool('scale'), a: () => attempt(() => session.arrange()), escape: () => select(undefined), f: () => view.current?.focus(), 0: () => view.current?.view('home', plate), 1: () => view.current?.view('top', plate), 2: () => view.current?.view('front', plate), 3: () => view.current?.view('left', plate), 4: () => view.current?.view('right', plate) }[k];
+        : { delete: remove, backspace: remove, m: () => setTool('move'), r: () => setTool('rotate'), s: () => setTool('scale'), n: () => setTool('paint'), c: () => setTool('cut'), t: () => setTool('text'), u: () => setTool('measure'), a: () => attempt(() => session.arrange()), escape: () => select(undefined), f: () => view.current?.focus(), 0: () => view.current?.view('home', plate), 1: () => view.current?.view('top', plate), 2: () => view.current?.view('front', plate), 3: () => view.current?.view('left', plate), 4: () => view.current?.view('right', plate) }[k];
       if (run) { e.preventDefault(); run(); }
     };
     const root = host.current!.closest<HTMLElement>('.pw')!;
     root.addEventListener('keydown', key);
     return () => root.removeEventListener('keydown', key);
   });
-  useEffect(() => { view.current?.setTool(tool); }, [tool]);
+  useLayoutEffect(() => { view.current?.setTool(tool === 'move' || tool === 'rotate' || tool === 'scale' ? tool : undefined); }, [tool]);
+  useEffect(() => { if (filament !== undefined && filament >= project.filaments.length) setFilament(undefined); }, [filament, project.filaments.length]);
 
   return (
     <div class="pw" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void open(e.dataTransfer?.files ?? null); }}>
@@ -86,8 +89,8 @@ export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioP
         <input ref={files} type="file" hidden multiple accept=".stl,.obj,.3mf" aria-label="Open files" onChange={(e) => { void open([...(e.currentTarget.files ?? [])]); e.currentTarget.value = ''; }} />
       </header>
       <aside>
-        <Setup session={session} />
-        <Process session={session} object={object} part={part} />
+        <Setup session={session} editing={filament} onEdit={setFilament} />
+        {filament !== undefined && project.filaments[filament] ? <FilamentSettings session={session} at={filament} onClose={() => setFilament(undefined)} /> : <Process session={session} object={object} part={part} />}
       </aside>
       <main>
         <div class="canvas" ref={host} />
@@ -96,8 +99,13 @@ export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioP
           {(['move', 'rotate', 'scale'] as const).map((t) => <button aria-pressed={tool === t} onClick={() => setTool(t)}>{t[0]!.toUpperCase() + t.slice(1)}</button>)}
           <button onClick={() => attempt(() => session.arrange())} disabled={!project.objects.length}>Arrange</button>
           <Menu label="Add volume" disabled={!object} items={VOLUMES.map(([type, name]) => [name, () => addVolume(type, name)])} />
+          {(['paint', 'cut', 'text', 'measure'] as const).map((t) => <button aria-pressed={tool === t} onClick={() => setTool(tool === t ? 'move' : t)}>{t[0]!.toUpperCase() + t.slice(1)}</button>)}
           <button onClick={copy} disabled={!object}>Duplicate</button><button onClick={remove} disabled={!object}>Delete</button>
         </div>}
+        {mode === 'prepare' && view.current && (tool === 'paint' ? <PaintBar session={session} view={view.current} object={object} />
+          : tool === 'cut' ? <CutBar session={session} view={view.current} object={object} instance={instance} attempt={attempt} onCut={(id) => select({ object: id })} />
+            : tool === 'measure' ? <MeasureBar view={view.current} />
+              : tool === 'text' ? <TextBar session={session} object={object} instance={instance} plate={plate} fail={setNotice} onAdd={(next) => { setNotice(''); select(next); setTool('move'); }} /> : null)}
         {(notice || !canSlice || session.problems().length > 0) && <div class="notice" role="status">{[notice, canSlice ? '' : 'This browser cannot slice here. Use Chrome or Edge.', ...session.problems()].filter(Boolean).map((line) => <p>{line}</p>)}</div>}
         {mode === 'preview' && path && view.current && <Preview key={`${plate}`} path={path} view={view.current} />}
         <footer>
@@ -124,7 +132,7 @@ function Menu({ label, items, disabled }: { label: string; items: [string, () =>
   return <select aria-label={label} disabled={disabled} value="" onChange={(e) => { const at = Number(e.currentTarget.value); e.currentTarget.value = ''; items[at]?.[1](); }}><option value="" disabled hidden>{label}</option>{items.map(([name], i) => <option value={i}>{name}</option>)}</select>;
 }
 
-function Setup({ session }: { session: StudioSession }) {
+function Setup({ session, editing, onEdit }: { session: StudioSession; editing: number | undefined; onEdit: (at: number | undefined) => void }) {
   const { project, library } = session, printer = library.printer(project.printer), models = [...new Set(library.printers.map((p) => p.model))];
   const change = (at: number, next: Partial<Project['filaments'][number]>, group?: string) => session.edit('Filament', (p) => ({ ...p, filaments: p.filaments.map((f, i) => (i === at ? { ...f, ...next } : f)) }), group);
   const pick = (model: string, nozzle: string) => { const list = library.printers.filter((p) => p.model === model); session.setPrinter((list.find((p) => p.nozzle === nozzle) ?? list[0]!).name); };
@@ -136,8 +144,31 @@ function Setup({ session }: { session: StudioSession }) {
     <h2>Filaments</h2>
     {project.filaments.map((f, i) => <div class="slot"><input type="color" aria-label={`Filament ${i + 1} colour`} value={f.colour} onInput={(e) => change(i, { colour: e.currentTarget.value }, `colour-${i}`)} />
       <select aria-label={`Filament ${i + 1}`} value={f.preset} onChange={(e) => change(i, { preset: e.currentTarget.value, settings: {} })}>{printer.filaments.map((name) => <option value={name}>{short(name)}</option>)}</select>
-      {project.filaments.length > 1 && i === project.filaments.length - 1 && <button aria-label={`Remove filament ${i + 1}`} disabled={project.objects.some((o) => o.filament > i || o.parts.some((p) => (p.filament ?? 0) > i))} onClick={() => session.edit('Remove filament', (p) => ({ ...p, filaments: p.filaments.slice(0, -1) }))}>×</button>}</div>)}
+      <button aria-label={`Filament ${i + 1} settings`} title="Filament settings" aria-pressed={editing === i} onClick={() => onEdit(editing === i ? undefined : i)}>{Object.keys(f.settings).length ? 'Edited' : 'Edit'}</button>
+      {project.filaments.length > 1 && i === project.filaments.length - 1 && <button aria-label={`Remove filament ${i + 1}`} disabled={project.objects.some((o) => filamentsUsed(o) > i)} onClick={() => session.edit('Remove filament', (p) => ({ ...p, filaments: p.filaments.slice(0, -1) }))}>×</button>}</div>)}
     {project.filaments.length < 16 && <button onClick={() => session.edit('Add filament', (p) => ({ ...p, filaments: [...p.filaments, { ...p.filaments[0]!, colour: ['#c12e1f', '#0a2ca5', '#f4ee2a', '#2f7f4a'][(p.filaments.length - 1) % 4]! }] }))}>Add filament</button>}
+  </section>;
+}
+
+type Option = StudioSession['library']['data']['options'][string];
+/** One setting: a tick, a list or a value, with a way back to the preset once it is changed. */
+function Setting({ label, option, value, own, set }: { label: string; option: Option | undefined; value: string; own: boolean; set: (value: string | undefined) => void }) {
+  const type = option?.type ?? 'Floats';
+  return <label class={own ? 'own' : ''}><span>{label}{option?.unit ? <small> {option.unit}</small> : null}</span>
+    {option?.choices ? <select value={value} onChange={(e) => set(e.currentTarget.value)}>{option.choices.map(([v, name]) => <option value={v}>{name}</option>)}</select>
+      : /^Bools?$/.test(type) ? <input type="checkbox" checked={value === '1'} onChange={(e) => set(e.currentTarget.checked ? '1' : '0')} />
+        : <input value={value} onChange={(e) => { const text = e.currentTarget.value.trim(), number = Number.parseFloat(text); if (/^(Float|Int|Percent)/.test(type) && !Number.isFinite(number)) { e.currentTarget.value = value; return; } set(type.startsWith('Percent') && !text.endsWith('%') ? `${text}%` : text); }} />}
+    {own && <button aria-label={`Reset ${label}`} onClick={(e) => { e.preventDefault(); set(undefined); }}>↺</button>}</label>;
+}
+const changed = (settings: Settings, key: string, value: string | undefined): Settings => { const next = { ...settings }; if (value === undefined) delete next[key]; else next[key] = value; return next; };
+
+function FilamentSettings({ session, at, onClose }: { session: StudioSession; at: number; onClose: () => void }) {
+  const { project, library } = session, slot = project.filaments[at]!;
+  return <section class="process">
+    <h2>Filament {at + 1}: {short(slot.preset)}</h2>
+    <button onClick={onClose}>Back to process settings</button>
+    <div class="settings">{FILAMENT_ROWS.map(([group, keys]) => <><h3>{group}</h3>{keys.map(([key, label]) => <Setting key={key} label={label} option={library.data.options[key] ?? library.data.options[key.replace(/^filament_/, '')]} value={filamentValue(library, slot, key)} own={slot.settings[key] !== undefined}
+      set={(value) => session.edit('Filament setting', (p) => ({ ...p, filaments: p.filaments.map((f, i) => (i === at ? { ...f, settings: changed(f.settings, key, value) } : f)) }))} />)}</>)}</div>
   </section>;
 }
 
@@ -147,7 +178,7 @@ function Process({ session, object, part }: { session: StudioSession; object?: P
   const list = useMemo(() => rows(library, project), [library, project.process]), local = scope === 'selection' && !!object;
   const shown = list.filter((r) => (find ? `${r.label} ${r.key}`.toLowerCase().includes(find.toLowerCase()) : r.page === page) && !(local && r.page === 'Other'));
   const set = (key: string, value: string | undefined) => {
-    const apply = (settings: Settings): Settings => { const next = { ...settings }; if (value === undefined) delete next[key]; else next[key] = value; return next; };
+    const apply = (settings: Settings) => changed(settings, key, value);
     if (local && part) session.editPart('Setting', part.id, (p) => ({ ...p, settings: apply(p.settings) }));
     else if (local) session.editObject('Setting', object!.id, (o) => ({ ...o, settings: apply(o.settings) }));
     else session.edit('Setting', (p) => ({ ...p, settings: apply(p.settings) }));
@@ -160,11 +191,7 @@ function Process({ session, object, part }: { session: StudioSession; object?: P
     {!find && <div class="pages" role="tablist">{PAGES.filter((p) => !(local && p === 'Other')).map((p) => <button role="tab" aria-selected={p === page} onClick={() => setPage(p)}>{p}</button>)}</div>}
     <div class="settings">{shown.map(({ key, label, group }, at) => {
       const option = library.data.options[key]!, { value, own } = valueAt(library, project, key, local ? object : undefined, local ? part : undefined);
-      return <>{group !== shown[at - 1]?.group && <h3>{group}</h3>}<label class={own ? 'own' : ''}><span>{label}{option.unit ? <small> {option.unit}</small> : null}</span>
-        {option.choices ? <select value={value} onChange={(e) => set(key, e.currentTarget.value)}>{option.choices.map(([v, name]) => <option value={v}>{name}</option>)}</select>
-          : /^Bools?$/.test(option.type) ? <input type="checkbox" checked={value === '1'} onChange={(e) => set(key, e.currentTarget.checked ? '1' : '0')} />
-            : <input value={value} onChange={(e) => { const text = e.currentTarget.value.trim(), number = Number.parseFloat(text); if (/^(Float|Int|Percent)/.test(option.type) && !Number.isFinite(number)) { e.currentTarget.value = value; return; } set(key, option.type.startsWith('Percent') && !text.endsWith('%') ? `${text}%` : text); }} />}
-        {own && <button aria-label={`Reset ${label}`} onClick={(e) => { e.preventDefault(); set(key, undefined); }}>↺</button>}</label></>;
+      return <>{group !== shown[at - 1]?.group && <h3>{group}</h3>}<Setting label={label} option={option} value={value} own={own} set={(next) => set(key, next)} /></>;
     })}</div>
   </section>;
 }

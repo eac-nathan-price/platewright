@@ -52,3 +52,22 @@ test('full: a file the host opens before the studio first paints shows in every 
   await expect(studio.getByLabel('Model')).toHaveValue('Bambu Lab P1S');
   await expect(studio.getByRole('button', { name: 'Slice plate 1' })).toBeEnabled();
 });
+test('full: a slice the project outgrew is not reported, and the summary says which plates print', async ({ page }) => {
+  const printing = await page.evaluate(async () => {
+    const studio = await client.connectStudio(document.getElementById('host')!, { base: '/' }), heard: string[] = [];
+    Object.assign(window, { studio, heard });
+    studio.on('sliced', () => heard.push('sliced')); studio.on('change', () => heard.push('change'));
+    await studio.open('block.obj', new TextEncoder().encode('v 0 0 0\nv 60 0 0\nv 60 60 0\nv 0 60 0\nv 0 0 60\nv 60 0 60\nv 60 60 60\nv 0 60 60\nf 1 4 3 2\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n'));
+    return (await studio.summary()).printing;
+  });
+  expect(printing).toEqual([0]);
+  const studio = page.frameLocator('iframe'), slice = studio.getByRole('button', { name: 'Slice plate 1' });
+  await slice.click();
+  await expect(studio.getByRole('button', { name: 'Stop' })).toBeVisible();
+  await page.evaluate(() => (window as unknown as { studio: Client.StudioClient }).studio.set({ wall_loops: '4' }));
+  await expect(slice).toBeVisible({ timeout: 40_000 });
+  const heard = () => page.evaluate(() => (window as unknown as { heard: string[] }).heard.join(' '));
+  expect(await heard()).toBe('change change');
+  await slice.click();
+  await expect.poll(heard, { timeout: 40_000 }).toBe('change change sliced');
+});

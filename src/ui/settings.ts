@@ -27,6 +27,15 @@ export function rows(library: PresetLibrary, project: Project): Row[] {
   }
   return out.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group) || rank(a.key) - rank(b.key) || a.label.localeCompare(b.label));
 }
+/** What a filament preset sets, under the names the desktop shows. An empty value leaves it to the printer. */
+export const FILAMENT_ROWS: [string, [string, string][]][] = [
+  ['Nozzle temperature', [['nozzle_temperature_initial_layer', 'First layer'], ['nozzle_temperature', 'Other layers']]],
+  ['Bed temperature', [['textured_plate_temp_initial_layer', 'Textured PEI, first layer'], ['textured_plate_temp', 'Textured PEI'], ['hot_plate_temp_initial_layer', 'High temp plate, first layer'], ['hot_plate_temp', 'High temp plate'], ['cool_plate_temp_initial_layer', 'Cool plate, first layer'], ['cool_plate_temp', 'Cool plate'], ['eng_plate_temp_initial_layer', 'Engineering plate, first layer'], ['eng_plate_temp', 'Engineering plate'], ['supertack_plate_temp_initial_layer', 'SuperTack plate, first layer'], ['supertack_plate_temp', 'SuperTack plate'], ['chamber_temperatures', 'Chamber']]],
+  ['Flow', [['filament_flow_ratio', 'Flow ratio'], ['filament_max_volumetric_speed', 'Max volumetric speed'], ['filament_diameter', 'Diameter'], ['filament_density', 'Density'], ['filament_shrink', 'Shrinkage']]],
+  ['Cooling', [['close_fan_the_first_x_layers', 'Layers without fan at the start'], ['fan_min_speed', 'Fan speed, lowest'], ['fan_max_speed', 'Fan speed, highest'], ['overhang_fan_speed', 'Fan speed on overhangs'], ['additional_cooling_fan_speed', 'Side fan speed'], ['slow_down_for_layer_cooling', 'Slow down small layers to cool'], ['slow_down_layer_time', 'Slow down layers shorter than'], ['slow_down_min_speed', 'Slowest speed']]],
+  ['Retraction', [['filament_retraction_length', 'Length'], ['filament_retraction_speed', 'Speed'], ['filament_z_hop', 'Z hop']]],
+];
+export function filamentValue(library: PresetLibrary, slot: Project['filaments'][number], key: string): string { const value = slot.settings[key] ?? one(library.resolve('filament', slot.preset)[key]); return value === 'nil' ? '' : value; }
 /** A setting's value where it is used, and whether that place sets it itself. */
 export function valueAt(library: PresetLibrary, project: Project, key: string, object?: StudioObject, part?: Part): { value: string; own: boolean } {
   const layers: Settings[] = [part?.settings, object?.settings, project.settings].filter((s): s is Settings => !!s);

@@ -1,6 +1,8 @@
 import { arrange } from './arrange';
-import { instanceBounds, seat } from './geometry';
+import { cutMesh } from './cut';
+import { instanceBounds, meshBounds, multiply, seat } from './geometry';
 import { readObj, readStl } from './mesh-files';
+import { filamentsUsed, movePaint } from './paint';
 import type { PresetLibrary } from './presets';
 import { readProject } from './read-project';
 import { projectConflicts } from './rules';
@@ -61,6 +63,33 @@ export class StudioSession {
     const gone = new Set(ids);
     this.edit('Delete', (p) => ({ ...p, objects: p.objects.filter((o) => !gone.has(o.id)).map((o) => ({ ...o, parts: o.parts.filter((x) => !gone.has(x.id)), instances: o.instances.filter((x) => !gone.has(x.id)) })).filter((o) => o.instances.length && o.parts.some((x) => x.type === 'normal_part')) }));
   }
+  /** Cuts one copy of an object across X, Y or Z, at a distance from its plate's corner, into closed halves. */
+  cut(object: number, instance: number, axis: 0 | 1 | 2, at: number, keep: 'both' | 'above' | 'below' = 'both'): number[] {
+    const source = this.current.objects.find((o) => o.id === object), copy = source?.instances.find((i) => i.id === instance);
+    if (!source || !copy) throw new Error('That object is no longer in the project.');
+    const halves: Record<'above' | 'below', Part[]> = { above: [], below: [] };
+    for (const { paint, ...part } of source.parts) {
+      const m = multiply(copy.matrix, part.matrix);
+      if (part.type !== 'normal_part') {
+        const b = meshBounds(part.mesh, m);
+        if (b.max[axis] > at) halves.above.push({ ...part, id: this.newId() });
+        if (b.min[axis] < at) halves.below.push({ ...part, id: this.newId() });
+        continue;
+      }
+      const cut = cutMesh(part.mesh, [m[axis]!, m[4 + axis]!, m[8 + axis]!], at - m[12 + axis]!);
+      for (const side of ['above', 'below'] as const) { const half = cut[side], painted = half && movePaint(paint, half.from); if (half) halves[side].push({ ...part, id: this.newId(), mesh: half.mesh, ...(painted ? { paint: painted } : {}) }); }
+    }
+    if (!(['above', 'below'] as const).every((side) => halves[side].some((part) => part.type === 'normal_part'))) throw new Error('The cut does not pass through the object.');
+    const whole = instanceBounds(source, copy.matrix), names = { above: ['right', 'back', 'top'][axis]!, below: ['left', 'front', 'bottom'][axis]! };
+    const made = (['below', 'above'] as const).filter((side) => keep === 'both' || keep === side).map((side): StudioObject => {
+      const shift = side === 'above' && keep === 'both' ? (axis === 2 ? [whole.max[0] - whole.min[0] + 5, 0] : axis === 0 ? [5, 0] : [0, 5]) : [0, 0], matrix = [...copy.matrix];
+      const piece: StudioObject = { ...source, id: this.newId(), name: `${source.name} ${names[side]}`, parts: halves[side], instances: [], layerRanges: side === 'above' && axis === 2 ? source.layerRanges.filter((r) => r.max > at).map((r) => ({ ...r, min: Math.max(0, r.min - at), max: r.max - at })) : source.layerRanges };
+      matrix[12]! += shift[0]!; matrix[13]! += shift[1]!; matrix[14]! -= instanceBounds(piece, copy.matrix).min[2];
+      return { ...piece, instances: [{ ...copy, id: this.newId(), matrix }] };
+    });
+    this.edit('Cut', (p) => ({ ...p, objects: p.objects.flatMap((o) => (o.id !== object ? [o] : [...(o.instances.length > 1 ? [{ ...o, instances: o.instances.filter((i) => i.id !== instance) }] : []), ...made])) }));
+    return made.map((o) => o.id);
+  }
   arrange(spacing?: number): void { const bed = this.library.bedSize(this.library.printer(this.current.printer)); this.edit('Arrange', (p) => arrange(p, { bed, ...(spacing === undefined ? {} : { spacing }) })); }
   /** Switches printer, keeping each filament's product where the new printer has a preset for it. */
   setPrinter(name: string): void {
@@ -79,7 +108,7 @@ export class StudioSession {
     this.edit(`Open ${name}`, (p) => {
       const filled = { ...p, objects: [...p.objects, ...objects] };
       if (empty && opened.setup) return { ...filled, ...opened.setup, name: opened.name || name, plates: opened.plates.map((plate) => ({ ...plate, id: this.newId() })) };
-      const most = Math.max(...objects.flatMap((o) => [o.filament, ...o.parts.map((x) => x.filament ?? 1)]));
+      const most = Math.min(16, Math.max(...objects.map(filamentsUsed)));
       const slots = [...p.filaments];
       while (slots.length < most) slots.push({ ...slots[0]!, colour: ['#ffffff', '#c12e1f', '#0a2ca5', '#f4ee2a'][slots.length % 4]! });
       const bed = this.library.bedSize(this.library.printer(p.printer));

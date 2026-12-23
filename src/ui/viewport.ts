@@ -1,9 +1,13 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { instanceBounds, plateOrigin, type Matrix, type Mesh, type StudioSession, type Toolpath } from '../core';
+import { corners, instanceBounds, paintBrush, paintedPieces, paintFill, plateOrigin, readPaint, withPaint, type Matrix, type Mesh, type PaintKind, type Part, type StudioSession, type Toolpath } from '../core';
 
+/** The tools that move things with handles. The others have bars of their own. */
 export type Tool = 'move' | 'rotate' | 'scale';
+/** What the pointer paints. `state` is a filament's number for colour; otherwise 1 adds and 2 blocks. 0 erases. */
+export interface Brush { kind: PaintKind; state: number; shape: 'brush' | 'fill'; radius: number }
+type Marks = ReadonlyMap<number, string>;
 export interface Selection { object: number; instance?: number; part?: number }
 const TINT = { modifier_part: '#e0a03a', negative_part: '#8a93a3', support_blocker: '#d4574e', support_enforcer: '#4f8fd6' } as const;
 /** Colours by what a line is for. */
@@ -28,8 +32,19 @@ export class Viewport {
   private frame = 0;
   private drag = 0;
   private plateKey = '';
+  private brush?: Brush;
+  private painting = false;
+  private measured?: THREE.Vector3[];
+  /** Painted areas by filament or state, kept while they are on screen. */
+  private overlays = new Map<Marks, Map<number, THREE.BufferGeometry>>();
+  private shown = new Set<Mesh>();
+  private readonly aids = new THREE.Group();
+  private readonly cursor = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.28, depthWrite: false }));
+  private readonly knife = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: '#e07a3f', transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false }));
+  private readonly ruler = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#ffd166', depthTest: false }));
   private down?: { x: number; y: number };
   onselect: (selection: Selection | undefined) => void = () => undefined;
+  onmeasure: (from: THREE.Vector3, to: THREE.Vector3 | undefined) => void = () => undefined;
   constructor(private readonly host: HTMLElement, private readonly session: StudioSession) {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.scene.background = new THREE.Color('#1b2129');
@@ -43,12 +58,17 @@ export class Viewport {
     this.gizmo.addEventListener('objectChange', () => this.applyDrag());
     const sun = new THREE.DirectionalLight('#ffffff', 2.2);
     sun.position.set(-300, -500, 800);
-    this.scene.add(new THREE.HemisphereLight('#f2f5fa', '#39424f', 1.6), sun, this.plates, this.models, this.paths, this.proxy, this.gizmo.getHelper());
+    this.scene.add(new THREE.HemisphereLight('#f2f5fa', '#39424f', 1.6), sun, this.plates, this.models, this.paths, this.aids, this.proxy, this.gizmo.getHelper());
+    for (const aid of [this.cursor, this.knife, this.ruler]) { aid.visible = false; aid.renderOrder = 2; aid.frustumCulled = false; this.aids.add(aid); }
     const canvas = this.renderer.domElement;
     canvas.tabIndex = 0;
     canvas.setAttribute('aria-label', 'Build plates');
+    // Ahead of the camera controls, which listen on the canvas itself: a stroke that starts on a model paints.
+    host.addEventListener('pointerdown', (e) => { if (e.target !== canvas || e.button !== 0 || !this.brush || this.paths.visible) return; this.drag++; if (!this.dab(e)) return; this.painting = true; canvas.setPointerCapture(e.pointerId); e.stopPropagation(); }, { capture: true });
+    host.addEventListener('pointermove', (e) => { if (!this.brush || e.target !== canvas) return; if (this.painting) { e.stopPropagation(); if (this.brush.shape === 'brush') this.dab(e); } else if (!e.buttons) this.hover(e); }, { capture: true });
+    for (const end of ['pointerup', 'pointercancel']) host.addEventListener(end, (e) => { if (!this.painting) return; this.painting = false; e.stopPropagation(); }, { capture: true });
     canvas.addEventListener('pointerdown', (e) => { this.down = { x: e.clientX, y: e.clientY }; });
-    canvas.addEventListener('pointerup', (e) => { if (this.down && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 4 && e.button === 0 && !this.gizmo.dragging && !this.gizmo.axis) this.pick(e); });
+    canvas.addEventListener('pointerup', (e) => { if (this.down && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 4 && e.button === 0 && !this.gizmo.dragging && !this.gizmo.axis) { if (this.measured) this.measure(e); else this.pick(e); } });
     host.append(canvas);
     this.resize = new ResizeObserver(() => { const { clientWidth: w, clientHeight: h } = host; if (!w || !h) return; this.renderer.setSize(w, h); this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); this.render(); });
     this.resize.observe(host);
@@ -64,11 +84,67 @@ export class Viewport {
     if (!g) { const shared = new THREE.BufferGeometry(); shared.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3)); shared.setIndex(new THREE.BufferAttribute(mesh.indices, 1)); g = shared.toNonIndexed(); g.computeVertexNormals(); this.geometries.set(mesh, g); }
     return g;
   }
+  private overlay(part: Part, marks: Marks): Map<number, THREE.BufferGeometry> {
+    const points = new Map<number, number[]>();
+    for (const [triangle, text] of marks) paintedPieces(readPaint(text), corners(part.mesh, triangle), (state, shape) => { let list = points.get(state); if (!list) points.set(state, (list = [])); for (const corner of shape) list.push(...corner); });
+    return new Map([...points].map(([state, list]) => { const g = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(list, 3)); g.computeVertexNormals(); return [state, g] as const; }));
+  }
+  /** The camera's view of the pointer: the nearest solid part under it. */
+  private under(event: PointerEvent): THREE.Intersection | undefined {
+    const box = this.renderer.domElement.getBoundingClientRect(), ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(((event.clientX - box.left) / box.width) * 2 - 1, 1 - ((event.clientY - box.top) / box.height) * 2), this.camera);
+    this.models.updateMatrixWorld(true);
+    return ray.intersectObjects(this.models.children, true).find((hit) => hit.object.userData['solid']);
+  }
+  private hover(event: PointerEvent): void {
+    const hit = this.brush?.shape === 'brush' ? this.under(event) : undefined;
+    this.cursor.visible = !!hit;
+    if (hit) { this.cursor.position.copy(hit.point); this.cursor.scale.setScalar(this.brush!.radius); }
+    this.render();
+  }
+  private dab(event: PointerEvent): boolean {
+    const hit = this.under(event), brush = this.brush, part = hit && this.session.project.objects.flatMap((o) => o.parts).find((p) => p.id === hit.object.userData['part']);
+    if (!hit || !brush || !part || hit.faceIndex === undefined || hit.faceIndex === null) return false;
+    this.hover(event);
+    const at = hit.object.worldToLocal(hit.point.clone()).toArray(), scale = Math.cbrt(Math.abs(hit.object.matrixWorld.determinant())), before = part.paint?.[brush.kind];
+    const marks = brush.shape === 'fill' ? paintFill(part.mesh, before, hit.faceIndex, 30, brush.state) : paintBrush(part.mesh, before, hit.faceIndex, at, brush.radius / scale, brush.state);
+    this.session.editPart(brush.state ? 'Paint' : 'Erase paint', part.id, ({ paint, ...p }) => { const next = withPaint(paint, brush.kind, marks); return next ? { ...p, paint: next } : p; }, `stroke-${this.drag}`);
+    return true;
+  }
+  /** Turns painting on with this brush, or off. */
+  setBrush(brush: Brush | undefined): void { this.brush = brush; if (!brush) this.cursor.visible = false; this.renderer.domElement.style.cursor = brush ? 'crosshair' : ''; this.sync(); }
+  /** Turns measuring on or off: two clicks on models give a distance. */
+  setMeasure(on: boolean): void { this.measured = on ? [] : undefined; this.ruler.visible = false; this.render(); }
+  private measure(event: PointerEvent): void {
+    const hit = this.under(event), points = this.measured!;
+    if (!hit) return;
+    if (points.length > 1) points.length = 0;
+    points.push(hit.point.clone());
+    this.ruler.geometry.dispose(); this.ruler.geometry = new THREE.BufferGeometry().setFromPoints(points); this.ruler.visible = points.length > 1;
+    this.onmeasure(points[0]!, points[1]); this.render();
+  }
+  /** Shows where a cut across X, Y or Z would pass through an object, or hides it. */
+  showCut(cut?: { object: number; instance: number; axis: 0 | 1 | 2; at: number }): void {
+    const object = this.session.project.objects.find((o) => o.id === cut?.object), copy = object?.instances.find((i) => i.id === cut?.instance);
+    this.knife.visible = !!copy && !this.paths.visible;
+    if (cut && object && copy) {
+      const { min, max } = instanceBounds(object, copy.matrix), origin = this.origin(copy.plate), centre = min.map((v, i) => (v + max[i]!) / 2), size = max.map((v, i) => v - min[i]! + 16);
+      centre[cut.axis] = cut.at;
+      this.knife.position.set(origin.x + centre[0]!, origin.y + centre[1]!, centre[2]!);
+      this.knife.rotation.set(cut.axis === 1 ? Math.PI / 2 : 0, cut.axis === 0 ? Math.PI / 2 : 0, 0);
+      this.knife.scale.set(size[cut.axis === 0 ? 2 : 0]!, size[cut.axis === 1 ? 2 : 1]!, 1);
+    }
+    this.render();
+  }
+  private empty(group: THREE.Group, geometry: boolean): void {
+    group.traverse((child) => { if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) { child.material.dispose(); if (geometry) child.geometry.dispose(); } });
+    group.clear();
+  }
   sync(): void {
     const { project } = this.session, bed = this.bed, key = `${project.printer}/${project.plates.length}`;
     if (key !== this.plateKey) {
       this.plateKey = key;
-      this.plates.clear();
+      this.empty(this.plates, true);
       project.plates.forEach((_, index) => {
         const at = this.origin(index), points: number[] = [];
         const slab = new THREE.Mesh(new THREE.PlaneGeometry(bed.width, bed.depth), new THREE.MeshBasicMaterial({ color: '#2a323d', side: THREE.DoubleSide }));
@@ -80,7 +156,8 @@ export class Viewport {
         this.plates.add(slab, grid);
       });
     }
-    this.models.clear();
+    this.empty(this.models, false);
+    const overlays = new Map<Marks, Map<number, THREE.BufferGeometry>>(), shown = new Set<Mesh>(), kind = this.brush?.kind ?? 'color';
     for (const object of project.objects) for (const instance of object.instances) {
       const group = new THREE.Group(), at = this.origin(instance.plate), chosen = this.selection?.object === object.id && (this.selection.instance ?? instance.id) === instance.id;
       group.matrixAutoUpdate = false;
@@ -93,10 +170,22 @@ export class Viewport {
         mesh.matrix.fromArray(part.matrix);
         mesh.renderOrder = solid ? 0 : 1;
         mesh.userData = { object: object.id, instance: instance.id, part: part.id, solid };
-        group.add(mesh);
+        group.add(mesh); shown.add(part.mesh);
+        const marks = solid ? part.paint?.[kind] : undefined;
+        if (!marks) continue;
+        const painted = this.overlays.get(marks) ?? overlays.get(marks) ?? this.overlay(part, marks);
+        overlays.set(marks, painted);
+        for (const [state, geometry] of painted) {
+          const cover = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: kind === 'color' ? project.filaments[state - 1]?.colour ?? '#ffffff' : state === 1 ? '#4f8fd6' : '#d4574e', roughness: 0.7, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, transparent: !instance.printable, opacity: instance.printable ? 1 : 0.3 }));
+          cover.matrixAutoUpdate = false; cover.matrix.fromArray(part.matrix); group.add(cover);
+        }
       }
       this.models.add(group);
     }
+    for (const [marks, painted] of this.overlays) if (!overlays.has(marks)) for (const geometry of painted.values()) geometry.dispose();
+    // Undo can bring a mesh back; three.js uploads it again then.
+    for (const mesh of this.shown) if (!shown.has(mesh)) this.geometries.get(mesh)?.dispose();
+    this.overlays = overlays; this.shown = shown;
     if (!this.gizmo.dragging) this.attach();
     this.render();
   }
@@ -140,7 +229,7 @@ export class Viewport {
     const box = this.renderer.domElement.getBoundingClientRect(), ray = new THREE.Raycaster();
     ray.setFromCamera(new THREE.Vector2(((event.clientX - box.left) / box.width) * 2 - 1, 1 - ((event.clientY - box.top) / box.height) * 2), this.camera);
     this.models.updateMatrixWorld(true);
-    const hits = ray.intersectObjects(this.models.children, true), hit = event.altKey ? hits.find((h) => !h.object.userData['solid']) ?? hits[0] : hits.find((h) => h.object.userData['solid']) ?? hits[0];
+    const hits = ray.intersectObjects(this.models.children, true).filter((h) => h.object.userData['part']), hit = event.altKey ? hits.find((h) => !h.object.userData['solid']) ?? hits[0] : hits.find((h) => h.object.userData['solid']) ?? hits[0];
     const data = hit?.object.userData;
     this.onselect(data ? { object: data['object'], instance: data['instance'], ...(event.altKey || !data['solid'] ? { part: data['part'] } : {}) } : undefined);
   }
@@ -163,7 +252,7 @@ export class Viewport {
   showToolpath(path: Toolpath | undefined, plate = 0): void {
     for (const child of this.paths.children) (child as THREE.Mesh).geometry.dispose();
     this.pathMaterial?.dispose(); this.pathMaterial = undefined; this.paths.clear();
-    this.paths.visible = !!path; this.models.visible = !path;
+    this.paths.visible = !!path; this.models.visible = this.aids.visible = !path;
     if (path) {
       const g = new THREE.InstancedBufferGeometry(), box = new THREE.BoxGeometry(1, 1, 1);
       g.index = box.index; g.setAttribute('position', box.getAttribute('position')); g.setAttribute('normal', box.getAttribute('normal'));
@@ -197,5 +286,8 @@ export class Viewport {
   }
   showMoves(from: number, to: number): void { if (!this.pathMaterial) return; this.pathMaterial.uniforms['from']!.value = from; this.pathMaterial.uniforms['to']!.value = to; this.render(); }
   showFeature(index: number, on: boolean): void { if (!this.pathMaterial) return; this.pathMaterial.uniforms['shown']!.value[index] = on ? 1 : 0; this.render(); }
-  dispose(): void { this.unsubscribe(); this.resize.disconnect(); cancelAnimationFrame(this.frame); this.gizmo.dispose(); this.orbit.dispose(); this.renderer.dispose(); this.renderer.domElement.remove(); }
+  dispose(): void {
+    this.empty(this.plates, true); this.empty(this.models, true); this.showToolpath(undefined); this.empty(this.aids, true);
+    this.ruler.geometry.dispose(); this.ruler.material.dispose();
+    this.unsubscribe(); this.resize.disconnect(); cancelAnimationFrame(this.frame); this.gizmo.dispose(); this.orbit.dispose(); this.renderer.dispose(); this.renderer.domElement.remove(); }
 }

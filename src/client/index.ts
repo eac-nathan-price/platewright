@@ -3,7 +3,9 @@
 // its own and talks to it by messages, with the studio's interface showing or hidden.
 export interface StudioSlice { plates: { plate: number; seconds: number; grams: number; filamentGrams: Record<number, number>; warning?: string }[]; file: Uint8Array }
 export interface StudioSummary {
-  name: string; printer: string; process: string; settings: Record<string, string>; plates: number; problems: string[]; canSlice: boolean;
+  name: string; printer: string; process: string; settings: Record<string, string>; plates: number;
+  /** The plates with something to print, counted from 0. */
+  printing: number[]; problems: string[]; canSlice: boolean;
   filaments: { preset: string; colour: string }[];
   objects: { id: number; name: string; settings: Record<string, string>; parts: { id: number; name: string; type: string; settings: Record<string, string> }[] }[];
 }

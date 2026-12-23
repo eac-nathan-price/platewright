@@ -1,3 +1,4 @@
+import { highestState } from './paint';
 import type { PresetLibrary, Value } from './presets';
 import type { Project, Settings } from './types';
 
@@ -28,5 +29,12 @@ export function settingConflicts(library: PresetLibrary, values: Record<string, 
   return conflicts;
 }
 
+/** Painted supports are only looked at when supports are on. */
+function paintedSupports(library: PresetLibrary, project: Project): SettingConflict[] {
+  const on = (settings: Record<string, Value>) => first(settings['enable_support']) === '1', everywhere = on({ ...library.resolve('process', project.process), ...project.settings });
+  const painted = project.objects.some((object) => !(object.settings['enable_support'] === undefined ? everywhere : on(object.settings)) && object.parts.some((part) => part.type === 'normal_part' && highestState(part.paint?.supports) > 0));
+  return painted ? [{ keys: ['enable_support'], message: 'Painted supports print only with supports turned on.', fix: { enable_support: '1' }, refused: false }] : [];
+}
+
 export const projectConflicts = (library: PresetLibrary, project: Project): SettingConflict[] =>
-  settingConflicts(library, { ...library.resolve('process', project.process), ...project.settings });
+  [...settingConflicts(library, { ...library.resolve('process', project.process), ...project.settings }), ...paintedSupports(library, project)];

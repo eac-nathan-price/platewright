@@ -1,35 +1,58 @@
 import { strFromU8, unzipSync } from 'fflate';
 import { multiply } from './geometry';
 import type { PresetLibrary } from './presets';
+import { PAINT_KINDS, readPaint } from './paint';
 import { plateOrigin } from './project-file';
-import { IDENTITY, PART_TYPES, type Matrix, type Mesh, type Part, type PartType, type Project, type Settings, type StudioObject } from './types';
+import { IDENTITY, PART_TYPES, type Matrix, type Mesh, type Paint, type PaintKind, type Part, type PartType, type Project, type Settings, type StudioObject } from './types';
 
-interface Node { tag: string; attrs: Record<string, string>; children: Node[]; text: string }
+/** A mesh keeps its corners and faces as numbers: a node each would take gigabytes for a large model. */
+interface Node { tag: string; attrs: Record<string, string>; children: Node[]; text: string; numbers?: number[]; paint?: Partial<Record<PaintKind, Map<number, string>>> }
+/** What one file may hold. These are far above any real project; a file made to hang the page is over them. */
+const LIMITS = { bytes: 500e6, parts: 2000, triangles: 20e6, copies: 2000, plates: 100 };
+const TOO_BIG = 'This 3MF is too big to open here.', DAMAGED = 'This is not a readable 3MF file.';
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-const unescape = (text: string) => text.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (all, name: string) => name[0] === '#' ? String.fromCodePoint(name[1]!.toLowerCase() === 'x' ? parseInt(name.slice(2), 16) : Number(name.slice(1))) : ENTITIES[name] ?? all);
-/** Enough XML for these files, and usable in a worker, where DOMParser does not exist. */
+const unescape = (text: string) => !text.includes('&') ? text : text.replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|\w{1,8});/gi, (all, name: string) => { if (name[0] !== '#') return ENTITIES[name] ?? all; const code = name[1]!.toLowerCase() === 'x' ? parseInt(name.slice(2), 16) : Number(name.slice(1)); return code <= 0x10ffff ? String.fromCodePoint(code) : all; });
+const number = (text: string | undefined) => (text?.trim() ? Number(text) : NaN);
+/** Enough XML for these files, in one pass, and usable in a worker, where DOMParser does not exist. */
 function parseXml(text: string): Node {
-  const root: Node = { tag: '', attrs: {}, children: [], text: '' }, stack = [root];
-  const token = /<(?:!--[\s\S]*?--|\?[\s\S]*?\?|![^>]*|(\/)?([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/)?)>|([^<]+)/g;
-  for (const m of text.matchAll(token)) {
-    const top = stack.at(-1)!;
-    if (m[5]) { top.text += unescape(m[5]); continue; }
-    if (!m[2]) continue;
+  const root: Node = { tag: '', attrs: Object.create(null), children: [], text: '' }, stack = [root];
+  const tag = /<(\/)?([\w:.-]+)((?:[^"'<>]|"[^"]*"|'[^']*')*)>/y;
+  const past = (what: string, from: number) => { const end = text.indexOf(what, from); if (end < 0) throw new Error(DAMAGED); return end + what.length; };
+  for (let at = 0; ; ) {
+    const start = text.indexOf('<', at), top = stack.at(-1)!;
+    if (start < 0) break;
+    if (start > at && top !== root) { const between = text.slice(at, start); if (between.trim()) top.text += unescape(between); }
+    if (text.startsWith('<!--', start)) { at = past('-->', start); continue; }
+    if (text[start + 1] === '?' || text[start + 1] === '!') { at = past('>', start); continue; }
+    tag.lastIndex = start;
+    const m = tag.exec(text);
+    if (!m) throw new Error(DAMAGED);
+    at = tag.lastIndex;
     if (m[1]) { if (stack.length > 1) stack.pop(); continue; }
-    const node: Node = { tag: m[2].replace(/^.*:/, ''), attrs: {}, children: [], text: '' };
-    for (const a of (m[3] ?? '').matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) node.attrs[a[1]!] = unescape(a[2] ?? a[3] ?? '');
-    top.children.push(node);
-    if (!m[4]) stack.push(node);
+    const name = m[2]!.slice(m[2]!.indexOf(':') + 1), rest = m[3]!, closed = rest.endsWith('/'), attrs: Record<string, string> = Object.create(null);
+    for (const a of rest.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) attrs[a[1]!] = unescape(a[2] ?? a[3] ?? '');
+    if (name === 'vertex' || name === 'triangle') {
+      const numbers = (top.numbers ??= []);
+      if (name === 'triangle') for (const kind of PAINT_KINDS) { const painted = attrs[`paint_${kind}`]; if (painted) ((top.paint ??= {})[kind] ??= new Map()).set(numbers.length / 3, painted); }
+      numbers.push(...(name === 'vertex' ? ['x', 'y', 'z'] : ['v1', 'v2', 'v3']).map((key) => number(attrs[key])));
+      if (closed) continue;
+    }
+    const node: Node = { tag: name, attrs, children: [], text: '' };
+    if (name !== 'vertex' && name !== 'triangle') top.children.push(node);
+    if (!closed) stack.push(node);
   }
   return root;
 }
 const all = (node: Node | undefined, tag: string) => node?.children.filter((child) => child.tag === tag) ?? [];
 const metadata = (node: Node | undefined): Settings => Object.fromEntries(all(node, 'metadata').filter((m) => m.attrs['key']).map((m) => [m.attrs['key']!, m.attrs['value'] ?? '']));
-function matrix(text: string | undefined): Matrix {
+/** A filament's number in a file, when it is one a printer can hold. */
+const slot = (text: string | undefined): number | undefined => { const n = Number(text); return Number.isInteger(n) && n >= 1 && n <= 16 ? n : undefined; };
+/** `scale` turns the file's unit into millimetres. */
+function matrix(text: string | undefined, scale: number): Matrix {
   if (!text) return IDENTITY;
   const v = text.trim().split(/\s+/).map(Number);
   if (v.length !== 12 || !v.every(Number.isFinite)) throw new Error('The file has an invalid position.');
-  return [v[0]!, v[1]!, v[2]!, 0, v[3]!, v[4]!, v[5]!, 0, v[6]!, v[7]!, v[8]!, 0, v[9]!, v[10]!, v[11]!, 1];
+  return [v[0]!, v[1]!, v[2]!, 0, v[3]!, v[4]!, v[5]!, 0, v[6]!, v[7]!, v[8]!, 0, v[9]! * scale, v[10]! * scale, v[11]! * scale, 1];
 }
 const without = (settings: Settings, keys: string[]): Settings => Object.fromEntries(Object.entries(settings).filter(([key]) => !keys.includes(key)));
 const UNITS: Record<string, number> = { micron: 0.001, millimeter: 1, centimeter: 10, inch: 25.4, foot: 304.8, meter: 1000 };
@@ -44,7 +67,8 @@ export interface OpenedProject {
 /** Opens a 3MF: geometry from any program, plus plates and settings when it is a slicer project. */
 export function readProject(library: PresetLibrary, bytes: Uint8Array): OpenedProject {
   let files: Record<string, Uint8Array>;
-  try { files = unzipSync(bytes, { filter: (file) => /\.(model|config|xml)$/i.test(file.name) }); } catch { throw new Error('This is not a readable 3MF file.'); }
+  let size = 0;
+  try { files = unzipSync(bytes, { filter: (file) => { if (!/\.(model|config|xml)$/i.test(file.name)) return false; size += file.originalSize; if (size > LIMITS.bytes) throw new RangeError(); return true; } }); } catch (error) { throw new Error(error instanceof RangeError ? TOO_BIG : DAMAGED); }
   const file = (name: string) => files[Object.keys(files).find((key) => key.toLowerCase() === name.replace(/^\//, '').toLowerCase()) ?? ''];
   const main = file('3D/3dmodel.model');
   if (!main) throw new Error('The 3MF has no model in it.');
@@ -61,20 +85,35 @@ export function readProject(library: PresetLibrary, bytes: Uint8Array): OpenedPr
   const notes = new Set<string>();
   const root = load('3D/3dmodel.model', main);
   let nextId = 1;
-  const mesh = (node: Node, scale: number): Mesh => {
-    const vertices = all(all(node, 'vertices')[0], 'vertex'), triangles = all(all(node, 'triangles')[0], 'triangle');
-    if (triangles.some((t) => t.attrs['paint_color'] || t.attrs['paint_supports'] || t.attrs['paint_seam'])) notes.add('Painted colours, supports and seams were not carried over.');
-    const indices = new Uint32Array(triangles.flatMap((t) => [Number(t.attrs['v1']), Number(t.attrs['v2']), Number(t.attrs['v3'])]));
-    if (indices.some((index) => index >= vertices.length)) throw new Error('The model has a face with a missing corner.');
-    return { positions: new Float32Array(vertices.flatMap((v) => [Number(v.attrs['x']) * scale, Number(v.attrs['y']) * scale, Number(v.attrs['z']) * scale])), indices };
+  const meshes = new Map<Node, { mesh: Mesh; paint?: Paint }>();
+  let triangles = 0;
+  const mesh = (node: Node, scale: number): { mesh: Mesh; paint?: Paint } => {
+    const known = meshes.get(node);
+    if (known) return known;
+    const points = all(node, 'vertices')[0]?.numbers ?? [], faces = all(node, 'triangles')[0], corners = faces?.numbers ?? [], count = points.length / 3;
+    if ((triangles += corners.length / 3) > LIMITS.triangles) throw new Error(TOO_BIG);
+    for (const index of corners) if (!Number.isInteger(index) || index < 0 || index >= count) throw new Error('The model has a face with a missing corner.');
+    const positions = Float32Array.from(points, (v) => v * scale);
+    if (!positions.every(Number.isFinite)) throw new Error('The model has an invalid number.');
+    const paint: Paint = {};
+    for (const kind of PAINT_KINDS) {
+      const marks = new Map<number, string>();
+      for (const [index, text] of faces?.paint?.[kind] ?? []) try { readPaint(text); marks.set(index, text); } catch { notes.add('Some of the painting in this file is damaged and was left out.'); }
+      if (marks.size) paint[kind] = marks;
+    }
+    const made = { mesh: { positions, indices: new Uint32Array(corners) }, ...(Object.keys(paint).length ? { paint } : {}) };
+    meshes.set(node, made);
+    return made;
   };
-  const collect = (path: string, id: string, at: Matrix, depth = 0): { id: string; mesh: Mesh; matrix: Matrix }[] => {
+  let pieces = 0;
+  const collect = (path: string, id: string, at: Matrix, depth = 0): { id: string; mesh: Mesh; paint?: Paint; matrix: Matrix }[] => {
     if (depth > 16) throw new Error('The 3MF nests its parts too deeply.');
     const { objects, scale } = load(path), node = objects.get(id);
     if (!node) throw new Error('The 3MF refers to a part it does not have.');
     const own = all(node, 'mesh')[0];
-    if (own) return [{ id, mesh: mesh(own, scale), matrix: at }];
-    return all(all(node, 'components')[0], 'component').flatMap((c) => collect(c.attrs['p:path'] ?? path, c.attrs['objectid']!, multiply(at, matrix(c.attrs['transform'])), depth + 1));
+    if (++pieces > LIMITS.parts) throw new Error(TOO_BIG);
+    if (own) return [{ id, ...mesh(own, scale), matrix: at }];
+    return all(all(node, 'components')[0], 'component').flatMap((c) => collect(c.attrs['p:path'] ?? path, c.attrs['objectid']!, multiply(at, matrix(c.attrs['transform'], scale)), depth + 1));
   };
   const configFile = file('Metadata/model_settings.config');
   const config = configFile && parseXml(strFromU8(configFile)).children.find((node) => node.tag === 'config');
@@ -88,36 +127,42 @@ export function readProject(library: PresetLibrary, bytes: Uint8Array): OpenedPr
   let setup: OpenedProject['setup'];
   const settingsFile = file('Metadata/project_settings.config');
   if (settingsFile) {
-    const s = JSON.parse(strFromU8(settingsFile)) as Record<string, string | string[]>;
+    let s: Record<string, string | string[]>;
+    try { s = Object.assign(Object.create(null), JSON.parse(strFromU8(settingsFile))); } catch { throw new Error(DAMAGED); }
+    const known = (keys: string | undefined) => String(keys ?? '').split(';').filter((key) => s[key] !== undefined && /^\w+$/.test(key));
     const printer = library.printers.find((entry) => entry.name === s['printer_settings_id']);
     const filaments = [s['filament_settings_id'] ?? []].flat(), colours = [s['filament_colour'] ?? []].flat(), changed = [s['different_settings_to_system'] ?? []].flat();
     const process = String(s['print_settings_id'] ?? '');
-    if (printer && printer.processes.includes(process) && filaments.length && filaments.every((name) => printer.filaments.includes(name))) {
-      const pick = (keys: string | undefined): Settings => Object.fromEntries((keys ?? '').split(';').filter((key) => s[key] !== undefined).map((key) => [key, [s[key]!].flat()[0] ?? '']));
-      if (filaments.some((_, index) => changed[index + 1])) notes.add('Changes to filament presets were not carried over.');
-      setup = { printer: printer.name, process, bedType: String(s['curr_bed_type'] ?? 'Textured PEI Plate'), settings: pick(changed[0]), filaments: filaments.map((preset, index) => ({ preset, colour: (colours[index] ?? '#ffffff').slice(0, 7), settings: {} })) };
+    if (printer && printer.processes.includes(process) && filaments.length && filaments.length <= 16 && filaments.every((name) => printer.filaments.includes(name))) {
+      const pick = (keys: string | undefined): Settings => Object.fromEntries(known(keys).map((key) => [key, String([s[key]!].flat()[0] ?? '')]));
+      if (changed[filaments.length + 1]) notes.add('Changes to the printer preset were not carried over.');
+      // A list holds one value per filament, or one per filament and nozzle type; this says whose each is.
+      const whose = [s['filament_self_index'] ?? []].flat();
+      const ofFilament = (index: number): Settings => Object.fromEntries(known(changed[index + 1]).map((key) => { const list = [s[key]!].flat(); return [key, list[list.length === filaments.length ? index : Math.max(0, whose.indexOf(String(index + 1)))] ?? list[0] ?? ''].map(String) as [string, string]; }));
+      setup = { printer: printer.name, process, bedType: String(s['curr_bed_type'] ?? 'Textured PEI Plate'), settings: pick(changed[0]), filaments: filaments.map((preset, index) => ({ preset, colour: (colours[index] ?? '#ffffff').slice(0, 7), settings: ofFilament(index) })) };
     } else notes.add('The file uses a printer or preset that is not in the library, so its print settings were not carried over.');
   }
   const bed = setup ? library.bedSize(library.printer(setup.printer)) : undefined;
   const seen = new Map<string, number>();
+  if (items.length > LIMITS.copies || plates.length > LIMITS.plates) throw new Error(TOO_BIG);
   for (const item of items) {
     const id = item.attrs['objectid']!;
     let object = objects.get(id);
     if (!object) {
       const node = all(config, 'object').find((entry) => entry.attrs['id'] === id), own = metadata(node), parts = all(node, 'part');
       object = {
-        id: nextId++, name: own['name'] || root.objects.get(id)?.attrs['name'] || 'Object', filament: Number(own['extruder']) || 1, settings: without(own, ['name', 'extruder']), instances: [],
+        id: nextId++, name: own['name'] || root.objects.get(id)?.attrs['name'] || 'Object', filament: slot(own['extruder']) ?? 1, settings: without(own, ['name', 'extruder']), instances: [],
         parts: collect(item.attrs['p:path'] ?? '3D/3dmodel.model', id, IDENTITY).map((piece, index): Part => {
-          const entry = parts.find((candidate) => candidate.attrs['id'] === piece.id) ?? parts[index], m = metadata(entry), type = entry?.attrs['subtype'] as PartType, filament = Number(m['extruder']);
-          return { id: nextId++, name: m['name'] || `Part ${index + 1}`, type: PART_TYPES.includes(type) ? type : 'normal_part', mesh: piece.mesh, matrix: piece.matrix, settings: without(m, ['name', 'extruder', 'matrix', 'source_file', 'source_object_id', 'source_volume_id', 'source_offset_x', 'source_offset_y', 'source_offset_z']), ...(filament ? { filament } : {}) };
+          const entry = parts.find((candidate) => candidate.attrs['id'] === piece.id) ?? parts[index], m = metadata(entry), type = entry?.attrs['subtype'] as PartType, filament = slot(m['extruder']);
+          return { id: nextId++, name: m['name'] || `Part ${index + 1}`, type: PART_TYPES.includes(type) ? type : 'normal_part', mesh: piece.mesh, ...(piece.paint ? { paint: piece.paint } : {}), matrix: piece.matrix, settings: without(m, ['name', 'extruder', 'matrix', 'source_file', 'source_object_id', 'source_volume_id', 'source_offset_x', 'source_offset_y', 'source_offset_z']), ...(filament ? { filament } : {}) };
         }),
-        layerRanges: all(ranges.find((entry) => Number(entry.attrs['id']) === objects.size + 1), 'range').map((range) => ({ min: Number(range.attrs['min_z']), max: Number(range.attrs['max_z']), settings: Object.fromEntries(all(range, 'option').filter((o) => o.attrs['opt_key'] !== 'extruder' || o.text !== '0').map((o) => [o.attrs['opt_key']!, o.text])) })),
+        layerRanges: all(ranges.find((entry) => Number(entry.attrs['id']) === objects.size + 1), 'range').map((range) => ({ min: Number(range.attrs['min_z']), max: Number(range.attrs['max_z']), settings: Object.fromEntries(all(range, 'option').filter((o) => o.attrs['opt_key'] !== 'extruder' || o.text !== '0').map((o) => [o.attrs['opt_key']!, o.text])) })).filter((range) => Number.isFinite(range.min) && Number.isFinite(range.max)),
       };
       objects.set(id, object);
     }
     const index = seen.get(id) ?? 0;
     seen.set(id, index + 1);
-    const plate = plateOf.get(`${id}/${index}`) ?? 0, origin = bed ? plateOrigin(plate, plates.length, bed) : { x: 0, y: 0 }, m = [...matrix(item.attrs['transform'])];
+    const plate = plateOf.get(`${id}/${index}`) ?? 0, origin = bed ? plateOrigin(plate, plates.length, bed) : { x: 0, y: 0 }, m = [...matrix(item.attrs['transform'], root.scale)];
     m[12]! -= origin.x; m[13]! -= origin.y;
     object.instances.push({ id: nextId++, plate, matrix: m, printable: item.attrs['printable'] !== '0' });
   }

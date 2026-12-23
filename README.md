@@ -34,12 +34,17 @@ under `dist/app/`. That isolates the studio's frame alone; the page around it is
 ## What works, and what does not yet
 
 Works: STL, OBJ and 3MF files; all bundled printers, processes and filaments; plates, arranging,
-move, rotate, scale; modifiers, cut-outs, support blockers and enforcers; settings per project,
-object, part and height range; slicing in the browser; toolpath preview; saving projects and print files.
+move, rotate, scale; modifiers, cut-outs, support blockers and enforcers; painting colours, supports,
+seams and fuzzy skin with a brush or by face; cutting; raised and cut-in text; measuring; settings per
+project, object, part, height range and filament; slicing in the browser; toolpath preview; saving
+projects and print files. Painting and filament changes survive a round trip through desktop files.
 
-Not yet: STEP files, painting (supports, seams, colours), cutting, text, measuring, variable layer
-height by hand, editing filament and printer presets, thumbnails, calibration prints, and sending
-to a printer. Opening a painted 3MF drops the paint and says so.
+Not yet: STEP files, variable layer height by hand, connectors and tilted planes when cutting, fonts
+for text, editing printer presets, saving presets of your own, thumbnails, calibration prints, and
+sending to a printer.
+
+Files are read with limits (500 MB unpacked, 20 million faces, 2,000 parts), since they can come from
+anyone.
 
 ## Checks
 

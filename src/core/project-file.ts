@@ -1,7 +1,8 @@
 import { strToU8, zipSync, type Zippable } from 'fflate';
 import { projectConfig } from './config';
 import type { PresetLibrary } from './presets';
-import type { Matrix, Mesh, Project, Settings } from './types';
+import { PAINT_KINDS } from './paint';
+import type { Matrix, Mesh, Paint, Project, Settings } from './types';
 
 const HEAD = '<?xml version="1.0" encoding="UTF-8"?>\n';
 const escape = (text: string) => text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
@@ -15,11 +16,12 @@ export function plateOrigin(index: number, count: number, bed: { width: number; 
   const columns = Math.max(1, Math.ceil(Math.sqrt(count)));
   return { x: (index % columns) * bed.width * 1.2, y: -Math.floor(index / columns) * bed.depth * 1.2 };
 }
-function meshXml({ positions, indices }: Mesh): string {
+function meshXml({ positions, indices }: Mesh, paint: Paint = {}): string {
   const out: string[] = ['<mesh><vertices>'];
   for (let i = 0; i < positions.length; i += 3) out.push(`<vertex x="${num(positions[i]!)}" y="${num(positions[i + 1]!)}" z="${num(positions[i + 2]!)}"/>`);
   out.push('</vertices><triangles>');
-  for (let i = 0; i < indices.length; i += 3) out.push(`<triangle v1="${indices[i]}" v2="${indices[i + 1]}" v3="${indices[i + 2]}"/>`);
+  const painted = PAINT_KINDS.flatMap((kind) => (paint[kind]?.size ? [[kind, paint[kind]] as const] : []));
+  for (let i = 0; i < indices.length; i += 3) out.push(`<triangle v1="${indices[i]}" v2="${indices[i + 1]}" v3="${indices[i + 2]}"${painted.map(([kind, marks]) => { const text = marks.get(i / 3); return text ? ` paint_${kind}="${escape(text)}"` : ''; }).join('')}/>`);
   out.push('</triangles></mesh>');
   return out.join('');
 }
@@ -35,7 +37,7 @@ export function writeProject(library: PresetLibrary, project: Project): Uint8Arr
     const components: string[] = [], parts: string[] = [];
     for (const part of object.parts) {
       const id = nextId++;
-      resources.push(`<object id="${id}" type="model">${meshXml(part.mesh)}</object>`);
+      resources.push(`<object id="${id}" type="model">${meshXml(part.mesh, part.paint)}</object>`);
       components.push(`<component objectid="${id}" transform="${transform(part.matrix)}"/>`);
       parts.push(`<part id="${id}" subtype="${part.type}">${meta('name', part.name)}${part.filament ? meta('extruder', part.filament) : ''}${metas(part.settings)}</part>`);
     }
