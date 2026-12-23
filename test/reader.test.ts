@@ -18,6 +18,13 @@ describe('3MF files from strangers', () => {
     const levels = Array.from({ length: 13 }, (_, i) => `<object id="${i + 2}"><components><component objectid="${i + 1}"/><component objectid="${i + 1}"/></components></object>`).join('');
     expect(() => readProject(library, file(mesh() + levels, '<item objectid="14"/>'))).toThrow('too big');
   });
+  it('refuses files made to keep it busy, at once', { timeout: 10_000 }, () => {
+    const model = (text: string) => zipSync({ '3D/3dmodel.model': strToU8(text) }), long = 3_000_000;
+    for (const text of [`<model ${'a'.repeat(long)}><resources/></model>`, `<model a${' '.repeat(long)}b><resources/></model>`, `<${'m'.repeat(long)}`, `<model ${'a="" '.repeat(100)}/>`, '<model a="', '<model a=b/>'])
+      expect(() => readProject(library, model(text))).toThrow('not a readable');
+    expect(() => readProject(library, model(`<model>${'<a/>'.repeat(600_000)}</model>`))).toThrow('too big');
+    expect(() => readProject(library, model(`<model><b>${`<triangle v1="0" v2="1" v3="2" paint_color="${'0'.repeat(240_000)}"/>`.repeat(45)}</b></model>`))).toThrow('too big');
+  });
   it('refuses a file that refers to itself, and one that expands past the limit', () => {
     expect(() => readProject(library, file('<object id="1"><components><component objectid="1"/></components></object>'))).toThrow('too deeply');
     const bytes = file(mesh()), view = new DataView(bytes.buffer, bytes.byteOffset), directory = bytes.length - 22 - 0;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { boxMesh, cutMesh, cylinderMesh, corners, filamentsUsed, meshBounds, meshVolume, multiply, paintBrush, paintedPieces, paintFill, projectConflicts, readPaint, readProject, sliceProject, sphereMesh, StudioSession, translation, writePaint, writeProject, type Mesh, type PaintNode, type Project } from '../src/core';
+import { boxMesh, cutMesh, corners, filamentsUsed, meshBounds, meshVolume, multiply, paintBrush, paintedPieces, paintFill, projectConflicts, readPaint, readProject, sliceProject, sphereMesh, StudioSession, writePaint, writeProject, type Mesh, type PaintNode, type Project } from '../src/core';
 import { library, object, part, project, runEngine } from './support';
 const slice = (p: Project) => sliceProject(runEngine, library, p);
 const area = ([a, b, c]: readonly (readonly [number, number, number])[]) => { const u = b!.map((v, i) => v - a![i]!), v = c!.map((x, i) => x - a![i]!); return Math.hypot(u[1]! * v[2]! - u[2]! * v[1]!, u[2]! * v[0]! - u[0]! * v[2]!, u[0]! * v[1]! - u[1]! * v[0]!) / 2; };
@@ -53,7 +53,6 @@ describe('painting', () => {
 });
 
 describe('cutting', () => {
-  const pipe = (): Mesh => { const outer = cylinderMesh(10, 30), inner = cylinderMesh(6, 30), rim = outer.positions.length / 3; void rim; return outer && inner && tube(10, 6, 30); };
   function tube(outside: number, inside: number, height: number, sides = 48): Mesh {
     const positions: number[] = [], indices: number[] = [];
     for (const [r, z] of [[outside, 0], [outside, height], [inside, height], [inside, 0]] as const) for (let i = 0; i < sides; i++) positions.push(r * Math.cos((i / sides) * 2 * Math.PI), r * Math.sin((i / sides) * 2 * Math.PI), z);
@@ -61,11 +60,33 @@ describe('cutting', () => {
     return { positions: new Float32Array(positions), indices: new Uint32Array(indices) };
   }
   it.each([['across its height', [0, 0, 1], 12], ['down its middle', [1, 0, 0], 0], ['at an angle', [1, 2, 3], 40]] as const)('cuts a pipe %s into two closed halves', (_, normal, offset) => {
-    const whole = pipe(), { above, below } = cutMesh(whole, normal, offset);
+    const whole = tube(10, 6, 30), { above, below } = cutMesh(whole, normal, offset);
     expect(closed(whole) && closed(above!.mesh) && closed(below!.mesh)).toBe(true);
     expect(meshVolume(above!.mesh)).toBeGreaterThan(0);
     expect(meshVolume(below!.mesh)).toBeGreaterThan(0);
     expect(meshVolume(above!.mesh) + meshVolume(below!.mesh)).toBeCloseTo(meshVolume(whole), 0);
+  });
+  it('keeps painting where it was when a painted face is cut', () => {
+    const total = (mesh: Mesh, marks: ReadonlyMap<number, string> | undefined, state: number, side = (_: readonly number[]) => true) => {
+      let sum = 0;
+      for (const [at, text] of marks ?? []) paintedPieces(readPaint(text), corners(mesh, at), (found, shape) => { if (found === state && side(shape.reduce((p, q) => [p[0]! + q[0]! / 3, p[1]! + q[1]! / 3, p[2]! + q[2]! / 3], [0, 0, 0]))) sum += area(shape); });
+      return sum;
+    };
+    const mesh = boxMesh(20, 20, 20), top = [...Array(12).keys()].find((at) => corners(mesh, at).every((p) => p[2] === corners(mesh, at)[0][2] && p[2] > 5))!;
+    const height = corners(mesh, top)[0][2], quarter = new Map([[top, writePaint({ sides: 3, special: 0, children: [2, 0, 0, 0] })]]);
+    const stroke = paintBrush(mesh, paintBrush(mesh, undefined, top, [1, 1, height], 4, 3), top, [3, -2, height], 2, 1);
+    for (const color of [quarter, stroke]) for (const size of [1, 3]) {
+      const s = new StudioSession({ library, engine: runEngine }), id = s.addMesh('box', mesh);
+      s.editObject('Paint', id, (o) => ({ ...o, parts: o.parts.map((x) => ({ ...x, paint: { color, supports: quarter } })), instances: o.instances.map((i) => ({ ...i, matrix: i.matrix.map((v, at) => (at === 0 || at === 5 || at === 10 ? v * size : v)) })) }));
+      const copy = s.project.objects[0]!.instances[0]!, at = copy.matrix[12]! + 1.3 * size;
+      s.cut(id, copy.id, 0, at);
+      const [below, above] = s.project.objects.map((o) => o.parts[0]!);
+      for (const state of [1, 2, 3]) {
+        expect(total(below!.mesh, below!.paint?.color, state)).toBeCloseTo(total(mesh, color, state, (p) => p[0]! < 1.3), 0);
+        expect(total(above!.mesh, above!.paint?.color, state)).toBeCloseTo(total(mesh, color, state, (p) => p[0]! > 1.3), 0);
+      }
+      expect(total(below!.mesh, below!.paint?.supports, 2) + total(above?.mesh ?? mesh, above?.paint?.supports, 2)).toBeCloseTo(total(mesh, quarter, 2), 0);
+    }
   });
   it('cuts a turned object where the plate says, stands both halves on it, and undoes in one step', () => {
     const s = new StudioSession({ library, engine: runEngine }), id = s.addMesh('post', boxMesh(10, 20, 40));
@@ -102,4 +123,3 @@ describe('filament settings', () => {
     expect(readProject(library, writeProject(library, thin)).setup?.filaments[0]!.settings).toEqual(settings);
   });
 });
-void translation;

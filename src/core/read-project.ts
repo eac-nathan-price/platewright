@@ -8,15 +8,18 @@ import { IDENTITY, PART_TYPES, type Matrix, type Mesh, type Paint, type PaintKin
 /** A mesh keeps its corners and faces as numbers: a node each would take gigabytes for a large model. */
 interface Node { tag: string; attrs: Record<string, string>; children: Node[]; text: string; numbers?: number[]; paint?: Partial<Record<PaintKind, Map<number, string>>> }
 /** What one file may hold. These are far above any real project; a file made to hang the page is over them. */
-const LIMITS = { bytes: 500e6, parts: 2000, triangles: 20e6, copies: 2000, plates: 100 };
+const LIMITS = { bytes: 500e6, parts: 2000, corners: 10e6, triangles: 10e6, paint: 10e6, nodes: 500e3, attributes: 64, copies: 2000, plates: 100 };
 const TOO_BIG = 'This 3MF is too big to open here.', DAMAGED = 'This is not a readable 3MF file.';
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 const unescape = (text: string) => !text.includes('&') ? text : text.replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|\w{1,8});/gi, (all, name: string) => { if (name[0] !== '#') return ENTITIES[name] ?? all; const code = name[1]!.toLowerCase() === 'x' ? parseInt(name.slice(2), 16) : Number(name.slice(1)); return code <= 0x10ffff ? String.fromCodePoint(code) : all; });
 const number = (text: string | undefined) => (text?.trim() ? Number(text) : NaN);
-/** Enough XML for these files, in one pass, and usable in a worker, where DOMParser does not exist. */
-function parseXml(text: string): Node {
+/** Enough XML for these files, and usable in a worker, where DOMParser does not exist. It never goes back over what it has read, and counts what it keeps. */
+function parseXml(text: string, budget: { corners: number; triangles: number; paint: number; nodes: number }): Node {
   const root: Node = { tag: '', attrs: Object.create(null), children: [], text: '' }, stack = [root];
-  const tag = /<(\/)?([\w:.-]+)((?:[^"'<>]|"[^"]*"|'[^']*')*)>/y;
+  const spend = (what: keyof typeof budget, amount = 1) => { if ((budget[what] -= amount) < 0) throw new Error(TOO_BIG); };
+  const word = /[^\s=<>"'/]+/y, gap = /\s*/y;
+  const skip = (from: number) => { gap.lastIndex = from; gap.test(text); return gap.lastIndex; };
+  const read = (from: number) => { word.lastIndex = from; const m = word.exec(text); if (!m) throw new Error(DAMAGED); return m[0]; };
   const past = (what: string, from: number) => { const end = text.indexOf(what, from); if (end < 0) throw new Error(DAMAGED); return end + what.length; };
   for (let at = 0; ; ) {
     const start = text.indexOf('<', at), top = stack.at(-1)!;
@@ -24,21 +27,33 @@ function parseXml(text: string): Node {
     if (start > at && top !== root) { const between = text.slice(at, start); if (between.trim()) top.text += unescape(between); }
     if (text.startsWith('<!--', start)) { at = past('-->', start); continue; }
     if (text[start + 1] === '?' || text[start + 1] === '!') { at = past('>', start); continue; }
-    tag.lastIndex = start;
-    const m = tag.exec(text);
-    if (!m) throw new Error(DAMAGED);
-    at = tag.lastIndex;
-    if (m[1]) { if (stack.length > 1) stack.pop(); continue; }
-    const name = m[2]!.slice(m[2]!.indexOf(':') + 1), rest = m[3]!, closed = rest.endsWith('/'), attrs: Record<string, string> = Object.create(null);
-    for (const a of rest.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) attrs[a[1]!] = unescape(a[2] ?? a[3] ?? '');
+    if (text[start + 1] === '/') { at = past('>', start); if (stack.length > 1) stack.pop(); continue; }
+    const full = read(start + 1), name = full.slice(full.indexOf(':') + 1), attrs: Record<string, string> = Object.create(null);
+    at = skip(start + 1 + full.length);
+    for (let count = 0; text[at] !== '>' && text[at] !== '/'; at = skip(at)) {
+      if (++count > LIMITS.attributes) throw new Error(DAMAGED);
+      const key = read(at);
+      at = skip(at + key.length);
+      if (text[at] !== '=') throw new Error(DAMAGED);
+      at = skip(at + 1);
+      const quote = text[at];
+      if (quote !== '"' && quote !== "'") throw new Error(DAMAGED);
+      const end = past(quote, at + 1);
+      attrs[key] = unescape(text.slice(at + 1, end - 1));
+      at = end;
+    }
+    const closed = text[at] === '/';
+    if (closed && text[++at] !== '>') throw new Error(DAMAGED);
+    at++;
     if (name === 'vertex' || name === 'triangle') {
       const numbers = (top.numbers ??= []);
-      if (name === 'triangle') for (const kind of PAINT_KINDS) { const painted = attrs[`paint_${kind}`]; if (painted) ((top.paint ??= {})[kind] ??= new Map()).set(numbers.length / 3, painted); }
+      spend(name === 'vertex' ? 'corners' : 'triangles');
+      if (name === 'triangle') for (const kind of PAINT_KINDS) { const painted = attrs[`paint_${kind}`]; if (painted) { spend('paint', painted.length); ((top.paint ??= {})[kind] ??= new Map()).set(numbers.length / 3, painted); } }
       numbers.push(...(name === 'vertex' ? ['x', 'y', 'z'] : ['v1', 'v2', 'v3']).map((key) => number(attrs[key])));
       if (closed) continue;
     }
     const node: Node = { tag: name, attrs, children: [], text: '' };
-    if (name !== 'vertex' && name !== 'triangle') top.children.push(node);
+    if (name !== 'vertex' && name !== 'triangle') { spend('nodes'); top.children.push(node); }
     if (!closed) stack.push(node);
   }
   return root;
@@ -69,6 +84,8 @@ export function readProject(library: PresetLibrary, bytes: Uint8Array): OpenedPr
   let files: Record<string, Uint8Array>;
   let size = 0;
   try { files = unzipSync(bytes, { filter: (file) => { if (!/\.(model|config|xml)$/i.test(file.name)) return false; size += file.originalSize; if (size > LIMITS.bytes) throw new RangeError(); return true; } }); } catch (error) { throw new Error(error instanceof RangeError ? TOO_BIG : DAMAGED); }
+  // One budget for the whole file, however many models it is split into.
+  const { corners, triangles, paint, nodes } = LIMITS, budget = { corners, triangles, paint, nodes };
   const file = (name: string) => files[Object.keys(files).find((key) => key.toLowerCase() === name.replace(/^\//, '').toLowerCase()) ?? ''];
   const main = file('3D/3dmodel.model');
   if (!main) throw new Error('The 3MF has no model in it.');
@@ -76,7 +93,7 @@ export function readProject(library: PresetLibrary, bytes: Uint8Array): OpenedPr
   const load = (path: string, data = file(path)) => {
     const known = documents.get(path);
     if (known) return known;
-    const model = data && parseXml(strFromU8(data)).children.find((node) => node.tag === 'model');
+    const model = data && parseXml(strFromU8(data), budget).children.find((node) => node.tag === 'model');
     if (!model) throw new Error('The 3MF is missing part of its model.');
     const made = { model, scale: UNITS[model.attrs['unit'] ?? 'millimeter'] ?? 1, objects: new Map(all(all(model, 'resources')[0], 'object').map((node) => [node.attrs['id']!, node])) };
     documents.set(path, made);
@@ -86,12 +103,10 @@ export function readProject(library: PresetLibrary, bytes: Uint8Array): OpenedPr
   const root = load('3D/3dmodel.model', main);
   let nextId = 1;
   const meshes = new Map<Node, { mesh: Mesh; paint?: Paint }>();
-  let triangles = 0;
   const mesh = (node: Node, scale: number): { mesh: Mesh; paint?: Paint } => {
     const known = meshes.get(node);
     if (known) return known;
     const points = all(node, 'vertices')[0]?.numbers ?? [], faces = all(node, 'triangles')[0], corners = faces?.numbers ?? [], count = points.length / 3;
-    if ((triangles += corners.length / 3) > LIMITS.triangles) throw new Error(TOO_BIG);
     for (const index of corners) if (!Number.isInteger(index) || index < 0 || index >= count) throw new Error('The model has a face with a missing corner.');
     const positions = Float32Array.from(points, (v) => v * scale);
     if (!positions.every(Number.isFinite)) throw new Error('The model has an invalid number.');
@@ -116,9 +131,9 @@ export function readProject(library: PresetLibrary, bytes: Uint8Array): OpenedPr
     return all(all(node, 'components')[0], 'component').flatMap((c) => collect(c.attrs['p:path'] ?? path, c.attrs['objectid']!, multiply(at, matrix(c.attrs['transform'], scale)), depth + 1));
   };
   const configFile = file('Metadata/model_settings.config');
-  const config = configFile && parseXml(strFromU8(configFile)).children.find((node) => node.tag === 'config');
+  const config = configFile && parseXml(strFromU8(configFile), budget).children.find((node) => node.tag === 'config');
   const rangesFile = file('Metadata/layer_config_ranges.xml');
-  const ranges = all(rangesFile && parseXml(strFromU8(rangesFile)).children.find((node) => node.tag === 'objects'), 'object');
+  const ranges = all(rangesFile && parseXml(strFromU8(rangesFile), budget).children.find((node) => node.tag === 'objects'), 'object');
   const objects = new Map<string, StudioObject>();
   const items = all(all(root.model, 'build')[0], 'item');
   const plates = all(config, 'plate').map((node, index) => { const m = metadata(node); return { id: index + 1, name: m['plater_name'] ?? '', locked: m['locked'] === 'true', settings: Object.fromEntries(['bed_type', 'print_sequence'].filter((key) => m[key]).map((key) => [key, m[key]!])) as Settings }; });

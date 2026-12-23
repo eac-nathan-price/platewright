@@ -43,7 +43,7 @@ Not yet: STEP files, variable layer height by hand, connectors and tilted planes
 for text, editing printer presets, saving presets of your own, thumbnails, calibration prints, and
 sending to a printer.
 
-Files are read with limits (500 MB unpacked, 20 million faces, 2,000 parts), since they can come from
+Files are read with limits (500 MB unpacked, 10 million faces, 2,000 parts), since they can come from
 anyone.
 
 ## Checks

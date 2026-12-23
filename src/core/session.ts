@@ -76,8 +76,10 @@ export class StudioSession {
         if (b.min[axis] < at) halves.below.push({ ...part, id: this.newId() });
         continue;
       }
+      // As fine as a brush stroke, at the size it prints.
+      const finest = 0.12 / Math.max(...[0, 4, 8].map((i) => Math.hypot(m[i]!, m[i + 1]!, m[i + 2]!)));
       const cut = cutMesh(part.mesh, [m[axis]!, m[4 + axis]!, m[8 + axis]!], at - m[12 + axis]!);
-      for (const side of ['above', 'below'] as const) { const half = cut[side], painted = half && movePaint(paint, half.from); if (half) halves[side].push({ ...part, id: this.newId(), mesh: half.mesh, ...(painted ? { paint: painted } : {}) }); }
+      for (const side of ['above', 'below'] as const) { const half = cut[side], painted = half && movePaint(paint, part.mesh, half, finest); if (half) halves[side].push({ ...part, id: this.newId(), mesh: half.mesh, ...(painted ? { paint: painted } : {}) }); }
     }
     if (!(['above', 'below'] as const).every((side) => halves[side].some((part) => part.type === 'normal_part'))) throw new Error('The cut does not pass through the object.');
     const whole = instanceBounds(source, copy.matrix), names = { above: ['right', 'back', 'top'][axis]!, below: ['left', 'front', 'bottom'][axis]! };

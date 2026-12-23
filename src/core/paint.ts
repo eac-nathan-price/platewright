@@ -10,9 +10,10 @@ type Corners = readonly [Point, Point, Point];
 export const PAINT_KINDS: readonly PaintKind[] = ['color', 'supports', 'seam', 'fuzzy_skin'];
 /** States of painted supports and seams. For colour the state is the filament's number. */
 export const ENFORCE = 1, BLOCK = 2;
-const DEEPEST = 40;
+const DEEPEST = 40, LONGEST = 250e3;
 
 export function readPaint(text: string): PaintNode {
+  if (text.length > LONGEST) throw new Error('The painting in this file is damaged.');
   let at = text.length;
   const next = () => { const value = Number.parseInt(text[--at] ?? '', 16); if (Number.isNaN(value)) throw new Error('The painting in this file is damaged.'); return value; };
   const read = (depth: number): PaintNode => {
@@ -57,11 +58,14 @@ function pieces({ sides, special }: { sides: number; special: number }, corners:
   const m = middle(a, b), n = middle(b, c), o = middle(c, a);
   return [[a, m, o], [m, b, n], [n, c, o], [m, n, o]];
 }
-/** Visits every painted piece with its corners. */
-export function paintedPieces(node: PaintNode, corners: Corners, visit: (state: number, corners: Corners) => void): void {
-  if (typeof node === 'number') { if (node) visit(node, corners); return; }
-  pieces(node, corners).forEach((piece, i) => paintedPieces(node.children[i]!, piece, visit));
+function everyPiece(node: PaintNode, corners: Corners, visit: (state: number, corners: Corners) => void): void {
+  if (typeof node === 'number') { visit(node, corners); return; }
+  pieces(node, corners).forEach((piece, i) => everyPiece(node.children[i]!, piece, visit));
 }
+/** Visits every painted piece with its corners. */
+export const paintedPieces = (node: PaintNode, corners: Corners, visit: (state: number, corners: Corners) => void): void => everyPiece(node, corners, (state, at) => { if (state) visit(state, at); });
+/** A division whose pieces all came out the same is no division. */
+const joined = (split: Exclude<PaintNode, number>, children: PaintNode[]): PaintNode => typeof children[0] === 'number' && children.every((child) => child === children[0]) ? children[0] : { ...split, children };
 const HIGHEST = new WeakMap<ReadonlyMap<number, string>, number>();
 export function highestState(marks: ReadonlyMap<number, string> | undefined): number {
   const known = marks && HIGHEST.get(marks);
@@ -95,7 +99,7 @@ function brush(node: PaintNode, at: Corners, centre: Point, radius: number, stat
   if (typeof node === 'number' && (longest <= finest * finest || depth >= 12)) return within(middle(middle(at[0], at[1]), at[2])) ? state : node;
   const split = typeof node === 'number' ? { sides: 3, special: 0, children: [node, node, node, node] } : node;
   const children = pieces(split, at).map((piece, i) => brush(split.children[i]!, piece, centre, radius, state, finest, depth + 1));
-  return typeof children[0] === 'number' && children.every((child) => child === children[0]) ? children[0] : { ...split, children };
+  return joined(split, children);
 }
 
 const NEIGHBOURS = new WeakMap<Mesh, Int32Array>();
@@ -146,16 +150,45 @@ export function paintFill(mesh: Mesh, marks: Marks | undefined, triangle: number
 }
 /** The highest filament number an object prints with, painting included. */
 export const filamentsUsed = (object: StudioObject): number => Math.max(object.filament, ...object.parts.map((part) => Math.max(part.filament ?? 1, highestState(part.paint?.color))));
-/** Painting carried to a mesh made from this one. A divided triangle that was itself cut loses its painting. */
-export function movePaint(paint: Paint | undefined, from: readonly number[]): Paint | undefined {
-  const times = new Map<number, number>();
-  for (const source of from) times.set(source, (times.get(source) ?? 0) + 1);
+/** How far a point is to the left of the line from a to b, on a flat drawing. */
+const left = (a: Point, b: Point, p: Point) => ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / (Math.hypot(b[0] - a[0], b[1] - a[1]) || 1);
+/** For each side of a flat triangle, how far inside of it a point is. */
+const within = ([a, b, c]: Corners, p: Point) => { const way = left(a, b, c) < 0 ? -1 : 1; return [left(a, b, p) * way, left(b, c, p) * way, left(c, a, p) * way]; };
+/** Whether two flat triangles share more than an edge. */
+const overlap = (one: Corners, two: Corners) => ([[one, two], [two, one]] as const).every(([shape, other]) => { const depth = other.map((p) => within(shape, p)); return [0, 1, 2].every((side) => depth.some((d) => d[side]! > 1e-4)); });
+/** The painting of a divided triangle where `target` lies on it, as a division of `target`. An edge between colours moves by less than `finest`. */
+function repaint(node: PaintNode, source: Corners, target: Corners, finest: number): PaintNode {
+  const n = cross(sub(source[1], source[0]), sub(source[2], source[0])).map(Math.abs), drop = n.indexOf(Math.max(...n));
+  const flat = (shape: Corners) => shape.map((p): Point => [p[(drop + 1) % 3]!, p[(drop + 2) % 3]!, 0]) as unknown as Corners;
+  const whole: { state: number; at: Corners }[] = [];
+  everyPiece(node, flat(source), (state, at) => whole.push({ state, at }));
+  const fit = (at: Corners, near: typeof whole, size: number): PaintNode => {
+    const over = near.filter((piece) => overlap(piece.at, at));
+    if (over.length && over.every((piece) => piece.state === over[0]!.state)) return over[0]!.state;
+    if (!over.length || size <= finest) {
+      const centre = along(middle(at[0], at[1]), sub(at[2], middle(at[0], at[1])), 1 / 3), inside = (piece: (typeof whole)[number]) => Math.min(...within(piece.at, centre));
+      return (over.length ? over : near).reduce((best, piece) => (inside(piece) > inside(best) ? piece : best)).state;
+    }
+    const split = { sides: 3, special: 0, children: [] };
+    return joined(split, pieces(split, at).map((piece) => fit(piece, over, size / 2)));
+  };
+  const size = Math.max(...[0, 1, 2].map((i) => { const d = sub(target[i]!, target[(i + 1) % 3]!); return Math.sqrt(dot(d, d)); }));
+  return fit(flat(target), whole, Math.min(size, finest * 4096));
+}
+/** Painting carried to a mesh cut from this one: `from` names the triangle each new one lies on, or -1. */
+export function movePaint(paint: Paint | undefined, before: Mesh, { mesh, from }: { mesh: Mesh; from: readonly number[] }, finest: number): Paint | undefined {
   let out: Paint | undefined;
   for (const kind of PAINT_KINDS) {
     const marks = paint?.[kind];
     if (!marks) continue;
     const moved = new Map<number, string>();
-    from.forEach((source, at) => { const text = marks.get(source); if (text && (times.get(source) === 1 || typeof readPaint(text) === 'number')) moved.set(at, text); });
+    from.forEach((source, at) => {
+      const text = marks.get(source);
+      if (!text) return;
+      const was = corners(before, source), is = corners(mesh, at);
+      if (was.every((p, i) => p.every((v, axis) => v === is[i]![axis]))) moved.set(at, text);
+      else put(moved, at, repaint(readPaint(text), was, is, finest));
+    });
     out = withPaint(out, kind, moved);
   }
   return out;
