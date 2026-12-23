@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { projectConflicts, sliceProject, type Project } from '../src/core';
+import { plateGcode, projectConflicts, readToolpath, sliceProject, type Project } from '../src/core';
 import { box, library, object, part, project, runEngine } from './support';
 const slice = (p: Project, plate?: number) => sliceProject(runEngine, library, p, plate === undefined ? {} : { plate });
 const grams = async (p: Project) => (await slice(p)).plates.reduce((sum, plate) => sum + plate.grams, 0);
@@ -59,5 +59,13 @@ describe.concurrent('slicing a project in the real engine', { timeout: 120_000 }
     const second = { ...part('normal_part', box(30, 30, 10), {}, 30), filament: 2 };
     const result = await slice(project([object([cube(), second])], { printer: printer.name, process: printer.defaultProcess, filaments: ['#ffffff', '#c12e1f'].map((colour) => ({ preset, colour, settings: {} })), settings: { wipe_tower_x: '165', wipe_tower_y: '250' } }));
     expect(Object.keys(result.plates[0]!.filamentGrams)).toEqual(['1', '2']);
+  });
+  it('returns G-code whose toolpath matches the engine totals', async () => {
+    const gcode = plateGcode((await slice(project([object([cube()])]))).file, 0), path = readToolpath(gcode);
+    const stated = (pattern: RegExp) => Number(pattern.exec(gcode)![1]);
+    expect(path.layers).toHaveLength(stated(/total layer number: (\d+)/));
+    expect(path.layers.at(-1)!.z).toBeCloseTo(30, 1);
+    expect(path.features).toEqual(expect.arrayContaining(['Outer wall', 'Inner wall', 'Sparse infill']));
+    expect(Math.abs(path.filamentMm / stated(/total filament length \[mm\] : ([\d.]+)/) - 1)).toBeLessThan(0.1);
   });
 });
