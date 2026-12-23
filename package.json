@@ -6,10 +6,40 @@
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {
+    "dev": "vite",
+    "build": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "scope": "node tools/check-scope.mjs"
+    "test:browser": "playwright test",
+    "scope": "node tools/check-scope.mjs",
+    "package": "node tools/build-package.mjs && pnpm pack"
   },
-  "dependencies": { "fflate": "0.8.3", "three": "0.186.1" },
-  "devDependencies": { "@types/node": "^24.0.0", "@types/three": "0.186.0", "typescript": "6.0.3", "vite": "8.0.16", "vitest": "~4.1.11" }
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "^24.0.0",
+    "@types/three": "0.186.0",
+    "typescript": "6.0.3",
+    "vite": "8.0.16",
+    "vitest": "~4.1.11",
+    "fflate": "0.8.3",
+    "preact": "^10.29.8",
+    "three": "0.186.1"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/client/index.d.ts",
+      "default": "./dist/client/index.js"
+    },
+    "./version": {
+      "types": "./dist/client/version.d.ts",
+      "default": "./dist/client/version.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE.md",
+    "README.md"
+  ]
 }
