@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks';
 import * as THREE from 'three';
 import { boxMesh, coneMesh, cylinderMesh, instanceBounds, plateGcode, readToolpath, sphereMesh, writeProject, type Mesh, type PartType, type Project, type Settings, type SliceOutcome, type StudioSession, type Toolpath } from '../core';
 import { duration, PAGES, rows, valueAt, type Page } from './settings';
@@ -29,7 +29,8 @@ export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioP
   const result = current ? sliced.outcome.plates.find((p) => p.plate === plate) : undefined;
   const object = project.objects.find((o) => o.id === selection?.object), part = object?.parts.find((p) => p.id === selection?.part), instance = object?.instances.find((i) => i.id === (selection?.instance ?? object.instances[0]?.id));
 
-  useEffect(() => session.subscribe(() => redraw(0)), [session]);
+  // Before the first paint: a host can change the project as soon as the studio is mounted.
+  useLayoutEffect(() => session.subscribe(() => redraw(0)), [session]);
   useEffect(() => { const v = new Viewport(host.current!, session); view.current = v; v.onselect = select; v.setTool('move'); return () => v.dispose(); }, [session]);
   useEffect(() => { view.current?.select(selection); }, [selection]);
   useEffect(() => { if (plate >= project.plates.length) setPlate(project.plates.length - 1); }, [project.plates.length, plate]);

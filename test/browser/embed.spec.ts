@@ -38,3 +38,17 @@ test('full: the studio shows in the page and hands saving to it', async ({ page 
   await studio.getByRole('button', { name: 'Save' }).click();
   await expect(page).toHaveTitle('project.3mf true');
 });
+test('full: a file the host opens before the studio first paints shows in every panel', async ({ page }) => {
+  // A slow machine: the first frame comes well after the host's calls.
+  await page.addInitScript(() => { const paint = requestAnimationFrame.bind(window); window.requestAnimationFrame = (done) => setTimeout(() => paint(done), 500) as unknown as number; });
+  await page.reload();
+  await page.waitForFunction('window.ready');
+  await page.evaluate(async () => {
+    const studio = await client.connectStudio(document.getElementById('host')!, { base: '/' });
+    await Promise.all([studio.setPrinter('Bambu Lab P1S 0.4 nozzle'), studio.open('wedge.obj', new TextEncoder().encode('v 0 0 0\nv 20 0 0\nv 0 20 0\nv 0 0 20\nf 1 3 2\nf 1 2 4\nf 2 3 4\nf 1 4 3\n'))]);
+  });
+  const studio = page.frameLocator('iframe');
+  await expect(studio.getByRole('button', { name: 'wedge', exact: true }).first()).toBeVisible();
+  await expect(studio.getByLabel('Model')).toHaveValue('Bambu Lab P1S');
+  await expect(studio.getByRole('button', { name: 'Slice plate 1' })).toBeEnabled();
+});
