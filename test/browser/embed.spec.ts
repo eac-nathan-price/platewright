@@ -34,7 +34,7 @@ test('full: the studio shows in the page and hands saving to it', async ({ page 
     studio.on('save', ({ name, file }) => { document.title = `${name} ${file.length > 1000}`; });
   });
   const studio = page.frameLocator('iframe');
-  await studio.getByLabel('Add shape').selectOption({ label: 'Cone' });
+  await studio.getByRole('button', { name: 'Add shape' }).click(); await studio.getByRole('menuitem', { name: 'Cone' }).click();
   await studio.getByRole('button', { name: 'Save' }).click();
   await expect(page).toHaveTitle('project.3mf true');
 });

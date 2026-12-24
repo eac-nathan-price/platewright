@@ -13,7 +13,7 @@ test.afterEach(({ page }) => { expect(errors.get(page)).toEqual([]); });
 const grams = async (page: Page) => Number(/([\d.]+) g/.exec(await page.locator('footer output').innerText())![1]);
 
 test('slices a cube, then the same cube with a dense modifier inside, and previews it', async ({ page }) => {
-  await page.getByLabel('Add shape').selectOption({ label: 'Cube' });
+  await page.getByRole('button', { name: 'Add shape' }).click(); await page.getByRole('menuitem', { name: 'Cube', exact: true }).click();
   await page.getByRole('button', { name: 'Slice plate 1' }).click();
   await expect(page.getByRole('tab', { name: 'Preview' })).toHaveAttribute('aria-selected', 'true', { timeout: 40_000 });
   const plain = await grams(page);
@@ -24,7 +24,7 @@ test('slices a cube, then the same cube with a dense modifier inside, and previe
   await page.locator('.studio canvas').focus(); await page.keyboard.press('f');
   await shot(page, 'preview-layer');
   await page.getByRole('tab', { name: 'Prepare' }).click();
-  await page.getByLabel('Add volume').selectOption({ label: 'Modifier' });
+  await page.getByRole('button', { name: 'Add volume' }).click(); await page.getByRole('menuitem', { name: 'Modifier', exact: true }).click();
   await page.getByLabel('Scale % X').fill('70');
   await page.getByLabel('Scale % X').blur();
   await page.getByRole('tab', { name: 'Strength' }).click();
@@ -37,7 +37,7 @@ test('slices a cube, then the same cube with a dense modifier inside, and previe
   expect(await grams(page)).toBeGreaterThan(plain + 1);
 });
 test('moves by dragging, undoes it, fills plates by arranging, and reopens a saved project', async ({ page }) => {
-  await page.getByLabel('Add shape').selectOption({ label: 'Cylinder' });
+  await page.getByRole('button', { name: 'Add shape' }).click(); await page.getByRole('menuitem', { name: 'Cylinder', exact: true }).click();
   const x = page.getByLabel('Position X');
   await expect(x).toHaveValue('128');
   const from = await page.evaluate(() => { const r = document.querySelector('.studio canvas')!.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });

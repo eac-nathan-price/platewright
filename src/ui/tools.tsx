@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { FontLoader } from 'three/addons/loaders/FontLoader.js';
 import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
 import { instanceBounds, weld, withPaint, type Mesh, type PaintKind, type PartType, type Project, type StudioSession } from '../core';
+import { IconButton } from './icons';
 import type { Brush, Viewport } from './viewport';
 type Object3 = Project['objects'][number];
 const AXES = [['Height (Z)', 2], ['Width (X)', 0], ['Depth (Y)', 1]] as const;
@@ -18,10 +19,12 @@ export function PaintBar({ session, view, object }: { session: StudioSession; vi
   const clear = () => { const ids = new Set(targets.map((o) => o.id)); session.edit('Clear paint', (p) => ({ ...p, objects: p.objects.map((o) => (ids.has(o.id) ? { ...o, parts: o.parts.map(({ paint, ...part }) => { const left = withPaint(paint, brush.kind, undefined); return left ? { ...part, paint: left } : part; }) } : o)) })); };
   return <div class="tools second" role="toolbar" aria-label="Paint">
     <select aria-label="What to paint" value={brush.kind} onChange={(e) => { const kind = e.currentTarget.value as PaintKind; setBrush({ ...brush, kind, state: kind === 'color' ? Math.min(2, filaments.length) : 1 }); }}>{KINDS.map(([kind, name]) => <option value={kind}>{name}</option>)}</select>
-    {states.map(([state, name]) => <button aria-pressed={brush.state === state} onClick={() => setBrush({ ...brush, state })}>{brush.kind === 'color' && <i style={{ background: filaments[state - 1]?.colour }} />}{name}</button>)}
-    <button aria-pressed={brush.state === 0} onClick={() => setBrush({ ...brush, state: 0 })}>Erase</button>
-    <span class="gap" />
-    {(['brush', 'fill'] as const).map((shape) => <button aria-pressed={brush.shape === shape} title={shape === 'fill' ? 'Paint a whole face' : undefined} onClick={() => setBrush({ ...brush, shape })}>{shape === 'brush' ? 'Brush' : 'Fill'}</button>)}
+    {states.map(([state, name]) => (brush.kind === 'color'
+      ? <button class="act chip" aria-label={name} data-tip={name} aria-pressed={brush.state === state} onClick={() => setBrush({ ...brush, state })}><i style={{ background: filaments[state - 1]?.colour }} />{state}</button>
+      : <button aria-pressed={brush.state === state} onClick={() => setBrush({ ...brush, state })}>{name}</button>))}
+    <IconButton icon="erase" label="Erase" aria-pressed={brush.state === 0} onClick={() => setBrush({ ...brush, state: 0 })} />
+    <span class="rule" />
+    {(['brush', 'fill'] as const).map((shape) => <IconButton icon={shape} label={shape === 'brush' ? 'Brush' : 'Fill'} tip={shape === 'fill' ? 'Fill a whole face' : 'Brush'} aria-pressed={brush.shape === shape} onClick={() => setBrush({ ...brush, shape })} />)}
     <label>Size<input type="range" min={0.5} max={25} step={0.5} disabled={brush.shape === 'fill'} value={brush.radius} aria-label="Brush size" onInput={(e) => setBrush({ ...brush, radius: e.currentTarget.valueAsNumber })} /></label>
     <button disabled={!targets.some((o) => o.parts.some((p) => p.paint?.[brush.kind]))} onClick={clear}>Clear</button>
   </div>;
@@ -39,7 +42,7 @@ export function CutBar({ session, view, object, instance, attempt, onCut }: { se
     <input type="range" aria-label="Cut position" min={0} max={high - low} step={0.01} value={at - low} onInput={(e) => move(e.currentTarget.valueAsNumber)} />
     <label><input type="number" aria-label="Cut position in mm" min={0} max={high - low} step={0.1} value={Number((at - low).toFixed(2))} onChange={(e) => move(e.currentTarget.valueAsNumber)} /> mm</label>
     <select aria-label="Keep" value={keep} onChange={(e) => setKeep(e.currentTarget.value as typeof keep)}><option value="both">Keep both</option><option value="below">Keep {sides[0]}</option><option value="above">Keep {sides[1]}</option></select>
-    <button class="go" onClick={() => attempt(() => onCut(session.cut(object.id, instance.id, axis, at, keep)[0]!))}>Cut</button>
+    <IconButton icon="cut" label="Cut" tip="Cut here" class="go" onClick={() => attempt(() => onCut(session.cut(object.id, instance.id, axis, at, keep)[0]!))}>Cut</IconButton>
   </div>;
 }
 

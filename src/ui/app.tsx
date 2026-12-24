@@ -1,13 +1,15 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks';
 import * as THREE from 'three';
 import { boxMesh, coneMesh, cylinderMesh, filamentsUsed, instanceBounds, plateGcode, readToolpath, sphereMesh, writeProject, type Mesh, type PartType, type Project, type Settings, type SliceOutcome, type StudioSession, type Toolpath } from '../core';
+import { Icon, IconButton, IconMenu, type IconName } from './icons';
 import { duration, FILAMENT_ROWS, filamentValue, PAGES, rows, valueAt, type Page } from './settings';
 import { CutBar, MeasureBar, PaintBar, TextBar } from './tools';
 import { featureColour, Viewport, type Selection, type Tool } from './viewport';
 
 export interface StudioProps { session: StudioSession; canSlice: boolean; onProgress: (listener: (fraction: number) => void) => void; onSliced?: (outcome: SliceOutcome) => void; onSave?: (name: string, file: Uint8Array) => void }
-const SHAPES: [string, () => Mesh][] = [['Cube', () => boxMesh(20, 20, 20)], ['Cylinder', () => cylinderMesh(10, 20)], ['Sphere', () => sphereMesh(10)], ['Cone', () => coneMesh(10, 20)]];
+const SHAPES: [string, IconName, () => Mesh][] = [['Cube', 'cube', () => boxMesh(20, 20, 20)], ['Cylinder', 'cylinder', () => cylinderMesh(10, 20)], ['Sphere', 'sphere', () => sphereMesh(10)], ['Cone', 'cone', () => coneMesh(10, 20)]];
 const VOLUMES: [PartType, string][] = [['modifier_part', 'Modifier'], ['negative_part', 'Cut-out'], ['support_blocker', 'Support blocker'], ['support_enforcer', 'Support enforcer'], ['normal_part', 'Solid part']];
+const HANDLES = [['move', 'Move', 'M'], ['rotate', 'Rotate', 'R'], ['scale', 'Scale', 'S']] as const, WORK = [['paint', 'Paint', 'N'], ['cut', 'Cut', 'C'], ['text', 'Text', 'T'], ['measure', 'Measure', 'U']] as const;
 const BEDS = ['Textured PEI Plate', 'High Temp Plate', 'Cool Plate', 'Engineering Plate', 'Supertack Plate'];
 const short = (preset: string) => preset.split(' @')[0]!;
 function download(name: string, file: Uint8Array): void {
@@ -57,15 +59,15 @@ export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioP
   const copy = () => { if (!object || !instance) return; const id = session.newId(); session.editObject('Duplicate', object.id, (o) => ({ ...o, instances: [...o.instances, { ...instance, id, matrix: instance.matrix.map((v, i) => (i === 12 ? v + 25 : v)) }] })); select({ object: object.id, instance: id }); };
   const addVolume = (type: PartType, name: string) => { if (!object) return; const b = instanceBounds(object, new THREE.Matrix4().toArray()); const id = session.addPart(object.id, type, boxMesh(20, 20, 20), name, { x: (b.min[0] + b.max[0]) / 2, y: (b.min[1] + b.max[1]) / 2, z: Math.max(0, (b.min[2] + b.max[2]) / 2 - 10) }); select({ ...selection!, part: id }); };
   useEffect(() => {
+    const root = host.current!.closest<HTMLElement>('.studio')!;
     const key = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest?.('input,select,textarea')) return;
+      if ((e.target as HTMLElement).closest?.('input,select,textarea') || root.querySelector(':popover-open')) return;
       const k = e.key.toLowerCase(), command = e.ctrlKey || e.metaKey;
       const run: (() => void) | undefined = command
         ? { z: () => (e.shiftKey ? session.redo() : session.undo()), y: () => session.redo(), o: () => files.current?.click(), s: save, d: copy, r: () => void slice(plate) }[k]
         : { delete: remove, backspace: remove, m: () => setTool('move'), r: () => setTool('rotate'), s: () => setTool('scale'), n: () => setTool('paint'), c: () => setTool('cut'), t: () => setTool('text'), u: () => setTool('measure'), a: () => attempt(() => session.arrange()), escape: () => select(undefined), f: () => view.current?.focus(), 0: () => view.current?.view('home', plate), 1: () => view.current?.view('top', plate), 2: () => view.current?.view('front', plate), 3: () => view.current?.view('left', plate), 4: () => view.current?.view('right', plate) }[k];
       if (run) { e.preventDefault(); run(); }
     };
-    const root = host.current!.closest<HTMLElement>('.studio')!;
     root.addEventListener('keydown', key);
     return () => root.removeEventListener('keydown', key);
   });
@@ -76,15 +78,15 @@ export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioP
     <div class="studio" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void open(e.dataTransfer?.files ?? null); }}>
       <header>
         <strong class="brand">Thin Slice</strong>
-        <button onClick={() => files.current?.click()}>Open</button><button onClick={save} disabled={!project.objects.length}>Save</button>
-        <button onClick={() => session.undo()} disabled={!session.undoLabel} title={session.undoLabel && `Undo ${session.undoLabel}`}>Undo</button><button onClick={() => session.redo()} disabled={!session.redoLabel}>Redo</button>
-        <nav role="tablist"><button role="tab" aria-selected={mode === 'prepare'} onClick={() => setMode('prepare')}>Prepare</button><button role="tab" aria-selected={mode === 'preview'} disabled={!current} onClick={() => setMode('preview')}>Preview</button></nav>
+        <IconButton icon="open" label="Open" keys="Ctrl+O" onClick={() => files.current?.click()} /><IconButton icon="save" label="Save" tip="Save project" keys="Ctrl+S" onClick={save} disabled={!project.objects.length} /><span class="rule" />
+        <IconButton icon="undo" label="Undo" tip={session.undoLabel && `Undo ${session.undoLabel}`} keys="Ctrl+Z" onClick={() => session.undo()} disabled={!session.undoLabel} /><IconButton icon="redo" label="Redo" tip={session.redoLabel && `Redo ${session.redoLabel}`} keys="Ctrl+Shift+Z" onClick={() => session.redo()} disabled={!session.redoLabel} />
+        <nav role="tablist"><button role="tab" aria-selected={mode === 'prepare'} onClick={() => setMode('prepare')}><Icon name="prepare" />Prepare</button><button role="tab" aria-selected={mode === 'preview'} disabled={!current} onClick={() => setMode('preview')}><Icon name="preview" />Preview</button></nav>
         {progress === undefined ? <>
-          <button class="go" disabled={!canSlice || !project.objects.length} onClick={() => void slice(plate)}>Slice plate {plate + 1}</button>
-          {project.plates.length > 1 && <button disabled={!canSlice} onClick={() => void slice()}>Slice all</button>}
-          <button disabled={!current} onClick={() => sliced && download(`${project.name || 'print'}.gcode.3mf`, sliced.outcome.file)}>Export print file</button>
-        </> : <><progress value={progress} aria-label="Slicing" /><button onClick={() => session.cancel()}>Stop</button></>}
-        <button onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : host.current!.closest('.studio')!.requestFullscreen())}>Full screen</button>
+          <IconButton icon="slice" label={`Slice plate ${plate + 1}`} keys="Ctrl+R" class="go" disabled={!canSlice || !project.objects.length} onClick={() => void slice(plate)}>Slice plate {plate + 1}</IconButton>
+          {project.plates.length > 1 && <IconButton icon="slice" label="Slice all" tip="Slice every plate" disabled={!canSlice} onClick={() => void slice()}>Slice all</IconButton>}
+          <IconButton icon="export" label="Export print file" disabled={!current} onClick={() => sliced && download(`${project.name || 'print'}.gcode.3mf`, sliced.outcome.file)} />
+        </> : <><progress value={progress} aria-label="Slicing" /><IconButton icon="stop" label="Stop" tip="Stop slicing" onClick={() => session.cancel()} /></>}
+        <IconButton icon="fullscreen" label="Full screen" onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : host.current!.closest('.studio')!.requestFullscreen())} />
         <a href="./source.tar.gz" download title="Free software under the GNU AGPL 3.0. Not made by Bambu Lab.">Source</a>
         <input ref={files} type="file" hidden multiple accept=".stl,.obj,.3mf" aria-label="Open files" onChange={(e) => { void open([...(e.currentTarget.files ?? [])]); e.currentTarget.value = ''; }} />
       </header>
@@ -96,12 +98,15 @@ export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioP
         <div class="canvas" ref={host} />
         <div class="over">
         {mode === 'prepare' && <div class="tools" role="toolbar" aria-label="Tools">
-          <Menu label="Add shape" items={SHAPES.map(([name, make]) => [name, () => select({ object: session.addMesh(name, make(), plate) })])} />
-          {(['move', 'rotate', 'scale'] as const).map((t) => <button aria-pressed={tool === t} onClick={() => setTool(t)}>{t[0]!.toUpperCase() + t.slice(1)}</button>)}
-          <button onClick={() => attempt(() => session.arrange())} disabled={!project.objects.length}>Arrange</button>
-          <Menu label="Add volume" disabled={!object} items={VOLUMES.map(([type, name]) => [name, () => addVolume(type, name)])} />
-          {(['paint', 'cut', 'text', 'measure'] as const).map((t) => <button aria-pressed={tool === t} onClick={() => setTool(tool === t ? 'move' : t)}>{t[0]!.toUpperCase() + t.slice(1)}</button>)}
-          <button onClick={copy} disabled={!object}>Duplicate</button><button onClick={remove} disabled={!object}>Delete</button>
+          <IconMenu icon="shape" label="Add shape" items={SHAPES.map(([name, icon, make]) => ({ name, icon, run: () => select({ object: session.addMesh(name, make(), plate) }) }))} />
+          <IconMenu icon="volume" label="Add volume" disabled={!object} items={VOLUMES.map(([type, name]) => ({ name, icon: type, run: () => addVolume(type, name) }))} />
+          <span class="rule" />
+          {HANDLES.map(([t, name, keys]) => <IconButton icon={t} label={name} keys={keys} aria-pressed={tool === t} onClick={() => setTool(t)} />)}
+          <IconButton icon="arrange" label="Arrange" tip="Arrange on plates" keys="A" onClick={() => attempt(() => session.arrange())} disabled={!project.objects.length} />
+          <span class="rule" />
+          {WORK.map(([t, name, keys]) => <IconButton icon={t} label={name} keys={keys} aria-pressed={tool === t} onClick={() => setTool(tool === t ? 'move' : t)} />)}
+          <span class="rule" />
+          <IconButton icon="duplicate" label="Duplicate" keys="Ctrl+D" onClick={copy} disabled={!object} /><IconButton icon="delete" label="Delete" keys="Del" onClick={remove} disabled={!object} />
         </div>}
         {mode === 'prepare' && view.current && (tool === 'paint' ? <PaintBar session={session} view={view.current} object={object} />
           : tool === 'cut' ? <CutBar session={session} view={view.current} object={object} instance={instance} attempt={attempt} onCut={(id) => select({ object: id })} />
@@ -112,9 +117,9 @@ export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioP
         {mode === 'preview' && path && view.current && <Preview key={`${plate}`} path={path} view={view.current} />}
         <footer>
           {project.plates.map((p, i) => <button aria-pressed={i === plate} onClick={() => { setPlate(i); view.current?.view('home', i); }}>{p.name || `Plate ${i + 1}`}{p.locked ? ' (locked)' : ''}</button>)}
-          <button onClick={() => session.edit('Add plate', (p) => ({ ...p, plates: [...p.plates, { id: session.newId(), name: '', locked: false, settings: {} }] }))}>Add plate</button>
-          <button onClick={() => session.edit('Lock plate', (p) => ({ ...p, plates: p.plates.map((x, i) => (i === plate ? { ...x, locked: !x.locked } : x)) }))}>{project.plates[plate]?.locked ? 'Unlock' : 'Lock'}</button>
-          {project.plates.length > 1 && <button disabled={project.objects.some((o) => o.instances.some((i) => i.plate === plate))} onClick={() => session.edit('Delete plate', (p) => ({ ...p, plates: p.plates.filter((_, i) => i !== plate), objects: p.objects.map((o) => ({ ...o, instances: o.instances.map((i) => (i.plate > plate ? { ...i, plate: i.plate - 1 } : i)) })) }))}>Delete plate</button>}
+          <IconButton icon="plate" label="Add plate" onClick={() => session.edit('Add plate', (p) => ({ ...p, plates: [...p.plates, { id: session.newId(), name: '', locked: false, settings: {} }] }))} />
+          <IconButton icon={project.plates[plate]?.locked ? 'locked' : 'unlocked'} label={project.plates[plate]?.locked ? 'Unlock' : 'Lock'} tip={project.plates[plate]?.locked ? 'Unlock this plate' : 'Lock this plate'} aria-pressed={!!project.plates[plate]?.locked} onClick={() => session.edit('Lock plate', (p) => ({ ...p, plates: p.plates.map((x, i) => (i === plate ? { ...x, locked: !x.locked } : x)) }))} />
+          {project.plates.length > 1 && <IconButton icon="delete" label="Delete plate" tip="Delete this empty plate" disabled={project.objects.some((o) => o.instances.some((i) => i.plate === plate))} onClick={() => session.edit('Delete plate', (p) => ({ ...p, plates: p.plates.filter((_, i) => i !== plate), objects: p.objects.map((o) => ({ ...o, instances: o.instances.map((i) => (i.plate > plate ? { ...i, plate: i.plate - 1 } : i)) })) }))} />}
           {result && <output>{duration(result.seconds)} · {result.grams.toFixed(1)} g{result.warning ? ` · ${result.warning}` : ''}</output>}
         </footer>
       </main>
@@ -122,16 +127,12 @@ export function App({ session, canSlice, onProgress, onSliced, onSave }: StudioP
         <h2>Objects</h2>
         <ul class="tree">{project.objects.map((o) => <li>
           <button aria-pressed={selection?.object === o.id && !selection.part} onClick={() => select({ object: o.id })}>{o.name}{o.instances.length > 1 ? ` × ${o.instances.length}` : ''}</button>
-          {(o.parts.length > 1 || o.id === object?.id) && <ul>{o.parts.map((p) => <li><button aria-pressed={selection?.part === p.id} onClick={() => select({ object: o.id, part: p.id })}><i class={p.type} />{p.name}{Object.keys(p.settings).length ? ' •' : ''}</button></li>)}</ul>}
+          {(o.parts.length > 1 || o.id === object?.id) && <ul>{o.parts.map((p) => <li><button aria-pressed={selection?.part === p.id} onClick={() => select({ object: o.id, part: p.id })}><Icon name={p.type} class={p.type} />{p.name}{Object.keys(p.settings).length ? ' •' : ''}</button></li>)}</ul>}
         </li>)}</ul>
         {object && instance && <Details session={session} object={object} instance={instance} part={part} />}
       </aside>
     </div>
   );
-}
-
-function Menu({ label, items, disabled }: { label: string; items: [string, () => void][]; disabled?: boolean }) {
-  return <select aria-label={label} disabled={disabled} value="" onChange={(e) => { const at = Number(e.currentTarget.value); e.currentTarget.value = ''; items[at]?.[1](); }}><option value="" disabled hidden>{label}</option>{items.map(([name], i) => <option value={i}>{name}</option>)}</select>;
 }
 
 function Setup({ session, editing, onEdit }: { session: StudioSession; editing: number | undefined; onEdit: (at: number | undefined) => void }) {
@@ -146,9 +147,9 @@ function Setup({ session, editing, onEdit }: { session: StudioSession; editing: 
     <h2>Filaments</h2>
     {project.filaments.map((f, i) => <div class="slot"><input type="color" aria-label={`Filament ${i + 1} colour`} value={f.colour} onInput={(e) => change(i, { colour: e.currentTarget.value }, `colour-${i}`)} />
       <select aria-label={`Filament ${i + 1}`} value={f.preset} onChange={(e) => change(i, { preset: e.currentTarget.value, settings: {} })}>{printer.filaments.map((name) => <option value={name}>{short(name)}</option>)}</select>
-      <button aria-label={`Filament ${i + 1} settings`} title="Filament settings" aria-pressed={editing === i} onClick={() => onEdit(editing === i ? undefined : i)}>{Object.keys(f.settings).length ? 'Edited' : 'Edit'}</button>
-      {project.filaments.length > 1 && i === project.filaments.length - 1 && <button aria-label={`Remove filament ${i + 1}`} disabled={project.objects.some((o) => filamentsUsed(o) > i)} onClick={() => session.edit('Remove filament', (p) => ({ ...p, filaments: p.filaments.slice(0, -1) }))}>×</button>}</div>)}
-    {project.filaments.length < 16 && <button onClick={() => session.edit('Add filament', (p) => ({ ...p, filaments: [...p.filaments, { ...p.filaments[0]!, colour: ['#c12e1f', '#0a2ca5', '#f4ee2a', '#2f7f4a'][(p.filaments.length - 1) % 4]! }] }))}>Add filament</button>}
+      <IconButton icon="settings" label={`Filament ${i + 1} settings`} tip={Object.keys(f.settings).length ? 'Filament settings, edited' : 'Filament settings'} class={Object.keys(f.settings).length ? 'edited' : ''} aria-pressed={editing === i} onClick={() => onEdit(editing === i ? undefined : i)} />
+      {project.filaments.length > 1 && i === project.filaments.length - 1 && <IconButton icon="close" label={`Remove filament ${i + 1}`} tip={project.objects.some((o) => filamentsUsed(o) > i) ? 'In use, so it cannot be removed' : 'Remove filament'} disabled={project.objects.some((o) => filamentsUsed(o) > i)} onClick={() => session.edit('Remove filament', (p) => ({ ...p, filaments: p.filaments.slice(0, -1) }))} />}</div>)}
+    {project.filaments.length < 16 && <IconButton icon="add" label="Add filament" onClick={() => session.edit('Add filament', (p) => ({ ...p, filaments: [...p.filaments, { ...p.filaments[0]!, colour: ['#c12e1f', '#0a2ca5', '#f4ee2a', '#2f7f4a'][(p.filaments.length - 1) % 4]! }] }))}>Add filament</IconButton>}
   </section>;
 }
 
@@ -160,7 +161,7 @@ function Setting({ label, option, value, own, set }: { label: string; option: Op
     {option?.choices ? <select value={value} onChange={(e) => set(e.currentTarget.value)}>{option.choices.map(([v, name]) => <option value={v}>{name}</option>)}</select>
       : /^Bools?$/.test(type) ? <input type="checkbox" checked={value === '1'} onChange={(e) => set(e.currentTarget.checked ? '1' : '0')} />
         : <input value={value} onChange={(e) => { const text = e.currentTarget.value.trim(), number = Number.parseFloat(text); if (/^(Float|Int|Percent)/.test(type) && !Number.isFinite(number)) { e.currentTarget.value = value; return; } set(type.startsWith('Percent') && !text.endsWith('%') ? `${text}%` : text); }} />}
-    {own && <button aria-label={`Reset ${label}`} onClick={(e) => { e.preventDefault(); set(undefined); }}>↺</button>}</label>;
+    {own && <IconButton icon="reset" label={`Reset ${label}`} tip="Back to the preset" onClick={(e) => { e.preventDefault(); set(undefined); }} />}</label>;
 }
 const changed = (settings: Settings, key: string, value: string | undefined): Settings => { const next = { ...settings }; if (value === undefined) delete next[key]; else next[key] = value; return next; };
 
@@ -168,7 +169,7 @@ function FilamentSettings({ session, at, onClose }: { session: StudioSession; at
   const { project, library } = session, slot = project.filaments[at]!;
   return <section class="process">
     <h2>Filament {at + 1}: {short(slot.preset)}</h2>
-    <button onClick={onClose}>Back to process settings</button>
+    <IconButton icon="back" label="Back to process settings" onClick={onClose}>Back to process settings</IconButton>
     <div class="settings">{FILAMENT_ROWS.map(([group, keys]) => <><h3>{group}</h3>{keys.map(([key, label]) => <Setting key={key} label={label} option={library.data.options[key] ?? library.data.options[key.replace(/^filament_/, '')]} value={filamentValue(library, slot, key)} own={slot.settings[key] !== undefined}
       set={(value) => session.edit('Filament setting', (p) => ({ ...p, filaments: p.filaments.map((f, i) => (i === at ? { ...f, settings: changed(f.settings, key, value) } : f)) }))} />)}</>)}</div>
   </section>;
@@ -216,8 +217,8 @@ function Details({ session, object, instance, part }: { session: StudioSession; 
     {!part && <><label>Print<input type="checkbox" checked={instance.printable} onChange={(e) => { const printable = e.currentTarget.checked; session.editObject('Print', object.id, (o) => ({ ...o, instances: o.instances.map((i) => (i.id === instance.id ? { ...i, printable } : i)) })); }} /></label>
       <h2>Height ranges</h2>
       {object.layerRanges.map((range, at) => { const change = (next: Partial<typeof range>) => session.editObject('Height range', object.id, (o) => ({ ...o, layerRanges: o.layerRanges.map((r, i) => (i === at ? { ...r, ...next } : r)) })); const field = (name: string, value: string, apply: (v: string) => void) => <input aria-label={`Range ${at + 1} ${name}`} title={name} value={value} onChange={(e) => { const n = Number.parseFloat(e.currentTarget.value); if (Number.isFinite(n) && n >= 0) apply(String(n)); }} />;
-        return <div class="range">{field('from, mm', String(range.min), (v) => change({ min: Number(v) }))}{field('to, mm', String(range.max), (v) => change({ max: Number(v) }))}{field('layer height, mm', range.settings['layer_height'] ?? '', (v) => change({ settings: { ...range.settings, layer_height: v } }))}{field('infill, %', (range.settings['sparse_infill_density'] ?? '').replace('%', ''), (v) => change({ settings: { ...range.settings, sparse_infill_density: `${v}%` } }))}<button aria-label={`Remove range ${at + 1}`} onClick={() => session.editObject('Remove range', object.id, (o) => ({ ...o, layerRanges: o.layerRanges.filter((_, i) => i !== at) }))}>×</button></div>; })}
-      <button onClick={() => session.editObject('Add range', object.id, (o) => { const min = Math.max(0, ...o.layerRanges.map((r) => r.max)); return { ...o, layerRanges: [...o.layerRanges, { min, max: min + 5, settings: { layer_height: valueAt(session.library, session.project, 'layer_height', o).value } }] }; })}>Add range</button></>}
+        return <div class="range">{field('from, mm', String(range.min), (v) => change({ min: Number(v) }))}{field('to, mm', String(range.max), (v) => change({ max: Number(v) }))}{field('layer height, mm', range.settings['layer_height'] ?? '', (v) => change({ settings: { ...range.settings, layer_height: v } }))}{field('infill, %', (range.settings['sparse_infill_density'] ?? '').replace('%', ''), (v) => change({ settings: { ...range.settings, sparse_infill_density: `${v}%` } }))}<IconButton icon="close" label={`Remove range ${at + 1}`} tip="Remove range" onClick={() => session.editObject('Remove range', object.id, (o) => ({ ...o, layerRanges: o.layerRanges.filter((_, i) => i !== at) }))} /></div>; })}
+      <IconButton icon="add" label="Add range" onClick={() => session.editObject('Add range', object.id, (o) => { const min = Math.max(0, ...o.layerRanges.map((r) => r.max)); return { ...o, layerRanges: [...o.layerRanges, { min, max: min + 5, settings: { layer_height: valueAt(session.library, session.project, 'layer_height', o).value } }] }; })}>Add range</IconButton></>}
   </section>;
 }
 
