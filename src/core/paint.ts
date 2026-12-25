@@ -66,16 +66,17 @@ function everyPiece(node: PaintNode, corners: Corners, visit: (state: number, co
 export const paintedPieces = (node: PaintNode, corners: Corners, visit: (state: number, corners: Corners) => void): void => everyPiece(node, corners, (state, at) => { if (state) visit(state, at); });
 /** A division whose pieces all came out the same is no division. */
 const joined = (split: Exclude<PaintNode, number>, children: PaintNode[]): PaintNode => typeof children[0] === 'number' && children.every((child) => child === children[0]) ? children[0] : { ...split, children };
-const HIGHEST = new WeakMap<ReadonlyMap<number, string>, number>();
-export function highestState(marks: ReadonlyMap<number, string> | undefined): number {
-  const known = marks && HIGHEST.get(marks);
-  if (known !== undefined || !marks) return known ?? 0;
-  let most = 0;
-  const look = (node: PaintNode): void => { if (typeof node === 'number') most = Math.max(most, node); else node.children.forEach(look); };
+const STATES = new WeakMap<ReadonlyMap<number, string>, ReadonlySet<number>>();
+/** The states painted anywhere, without 0, which is not painted. */
+export function paintStates(marks: ReadonlyMap<number, string> | undefined): ReadonlySet<number> {
+  const known = marks && STATES.get(marks), found = new Set<number>();
+  if (known || !marks) return known ?? found;
+  const look = (node: PaintNode): void => { if (typeof node !== 'number') node.children.forEach(look); else if (node) found.add(node); };
   for (const text of new Set(marks.values())) look(readPaint(text));
-  HIGHEST.set(marks, most);
-  return most;
+  STATES.set(marks, found);
+  return found;
 }
+export const highestState = (marks: ReadonlyMap<number, string> | undefined): number => Math.max(0, ...paintStates(marks));
 export const corners = ({ positions: p, indices }: Mesh, triangle: number): Corners => [0, 1, 2].map((i): Point => { const at = indices[triangle * 3 + i]! * 3; return [p[at]!, p[at + 1]!, p[at + 2]!]; }) as unknown as Corners;
 
 const sub = (a: Point, b: Point): Point => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -126,20 +127,23 @@ function spread(mesh: Mesh, from: number, take: (triangle: number, before: numbe
 }
 type Marks = ReadonlyMap<number, string>;
 const put = (marks: Map<number, string>, triangle: number, node: PaintNode) => { const text = writePaint(node); if (text) marks.set(triangle, text); else marks.delete(triangle); };
-/** Paints a ball around a point on the surface, dividing triangles its edge crosses. State 0 erases. */
-export function paintBrush(mesh: Mesh, marks: Marks | undefined, triangle: number, centre: Point, radius: number, state: number): Marks {
+/** Paints a ball around each point on the surface in turn, dividing triangles its edge crosses. State 0 erases. */
+export function paintStroke(mesh: Mesh, marks: Marks | undefined, points: readonly { face: number; at: Point }[], radius: number, state: number): Marks {
   const out = new Map(marks), finest = Math.max(radius / 10, 0.12);
-  const touch = (at: number): boolean => {
-    const shape = corners(mesh, at);
-    if (at !== triangle && away(centre, shape) > radius * radius) return false;
-    const text = out.get(at);
-    put(out, at, brush(text ? readPaint(text) : 0, shape, centre, radius, state, finest));
-    return true;
-  };
-  touch(triangle);
-  spread(mesh, triangle, touch);
+  for (const { face, at: centre } of points) {
+    const touch = (at: number): boolean => {
+      const shape = corners(mesh, at);
+      if (at !== face && away(centre, shape) > radius * radius) return false;
+      const text = out.get(at);
+      put(out, at, brush(text ? readPaint(text) : 0, shape, centre, radius, state, finest));
+      return true;
+    };
+    touch(face);
+    spread(mesh, face, touch);
+  }
   return out;
 }
+export const paintBrush = (mesh: Mesh, marks: Marks | undefined, triangle: number, centre: Point, radius: number, state: number): Marks => paintStroke(mesh, marks, [{ face: triangle, at: centre }], radius, state);
 /** Paints a whole face: everything reached without turning more than `degrees` from one triangle to the next. */
 export function paintFill(mesh: Mesh, marks: Marks | undefined, triangle: number, degrees: number, state: number): Marks {
   const out = new Map(marks), limit = Math.cos((degrees * Math.PI) / 180);
@@ -190,6 +194,41 @@ export function movePaint(paint: Paint | undefined, before: Mesh, { mesh, from }
       else put(moved, at, repaint(readPaint(text), was, is, finest));
     });
     out = withPaint(out, kind, moved);
+  }
+  return out;
+}
+/** Painted faces by state, as loose triangles: nine numbers each. */
+export function paintedFaces(mesh: Mesh, marks: Marks | undefined): { state: number; positions: Float32Array<ArrayBuffer> }[] {
+  const points = new Map<number, number[]>(), nodes = new Map<string, PaintNode>();
+  for (const [triangle, text] of marks ?? []) {
+    let node = nodes.get(text);
+    if (node === undefined) nodes.set(text, (node = readPaint(text)));
+    paintedPieces(node, corners(mesh, triangle), (state, shape) => { let list = points.get(state); if (!list) points.set(state, (list = [])); for (const corner of shape) list.push(corner[0], corner[1], corner[2]); });
+  }
+  return [...points].map(([state, list]) => ({ state, positions: new Float32Array(list) }));
+}
+/** Painting of one kind as text: on each line a division, then the triangles divided so, as `4 0-11,20`. The same painting is always the same text. */
+export function writeMarks(marks: Marks): string {
+  const runs = new Map<string, [number, number][]>();
+  for (const triangle of Uint32Array.from(marks.keys()).sort()) {
+    const text = marks.get(triangle)!, list = runs.get(text), last = list?.at(-1);
+    if (last && last[1] === triangle - 1) last[1] = triangle; else if (list) list.push([triangle, triangle]); else runs.set(text, [[triangle, triangle]]);
+  }
+  return [...runs].map(([text, list]) => `${text} ${list.map(([from, to]) => (from === to ? from : `${from}-${to}`)).join(',')}`).join('\n');
+}
+/** Reads what `writeMarks` wrote, for a mesh of this many triangles. */
+export function readMarks(text: string, triangles: number): Marks {
+  const out = new Map<number, string>();
+  for (const line of text ? text.split('\n') : []) {
+    const [, mark, list] = /^([0-9A-Fa-f]+) ([\d,-]+)$/.exec(line) ?? [];
+    if (!mark || !list) throw new Error('The painting is damaged.');
+    readPaint(mark);
+    for (const run of list.split(',')) {
+      const [, from, to = from] = /^(\d{1,9})(?:-(\d{1,9}))?$/.exec(run) ?? [];
+      if (from === undefined || Number(to) < Number(from)) throw new Error('The painting is damaged.');
+      if (Number(to) >= triangles) throw new Error('The painting does not fit its mesh.');
+      for (let at = Number(from); at <= Number(to); at++) { if (out.has(at)) throw new Error('The painting is damaged.'); out.set(at, mark); }
+    }
   }
   return out;
 }

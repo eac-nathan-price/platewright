@@ -1,5 +1,6 @@
 import { strFromU8, unzipSync } from 'fflate';
 import { multiply } from './geometry';
+import { BEDS, filamentOption } from './catalog';
 import type { PresetLibrary } from './presets';
 import { PAINT_KINDS, readPaint } from './paint';
 import { plateOrigin } from './project-file';
@@ -69,11 +70,12 @@ function matrix(text: string | undefined, scale: number): Matrix {
   if (v.length !== 12 || !v.every(Number.isFinite)) throw new Error('The file has an invalid position.');
   return [v[0]!, v[1]!, v[2]!, 0, v[3]!, v[4]!, v[5]!, 0, v[6]!, v[7]!, v[8]!, 0, v[9]! * scale, v[10]! * scale, v[11]! * scale, 1];
 }
-const without = (settings: Settings, keys: string[]): Settings => Object.fromEntries(Object.entries(settings).filter(([key]) => !keys.includes(key)));
 const UNITS: Record<string, number> = { micron: 0.001, millimeter: 1, centimeter: 10, inch: 25.4, foot: 304.8, meter: 1000 };
 
 export interface OpenedProject {
   objects: StudioObject[]; plates: Project['plates']; name: string;
+  /** Whether the file says which plate each copy is on. Without `setup`, positions are still over all the plates together: see `plateOrigin`. */
+  plated: boolean;
   /** Present when the file names presets this library has. */
   setup?: Pick<Project, 'printer' | 'process' | 'bedType' | 'settings' | 'filaments'>;
   /** What the file holds that was not carried over. */
@@ -136,25 +138,30 @@ export function readProject(library: PresetLibrary, bytes: Uint8Array): OpenedPr
   const ranges = all(rangesFile && parseXml(strFromU8(rangesFile), budget).children.find((node) => node.tag === 'objects'), 'object');
   const objects = new Map<string, StudioObject>();
   const items = all(all(root.model, 'build')[0], 'item');
+  /** Settings are written beside other notes about an object; only settings are kept. */
+  const settings = (from: Settings): Settings => Object.fromEntries(Object.entries(from).filter(([key]) => library.knows(key) && key !== 'extruder'));
   const plates = all(config, 'plate').map((node, index) => { const m = metadata(node); return { id: index + 1, name: m['plater_name'] ?? '', locked: m['locked'] === 'true', settings: Object.fromEntries(['bed_type', 'print_sequence'].filter((key) => m[key]).map((key) => [key, m[key]!])) as Settings }; });
   const plateOf = new Map(all(config, 'plate').flatMap((node, index) => all(node, 'model_instance').map((i) => { const m = metadata(i); return [`${m['object_id']}/${m['instance_id'] ?? 0}`, index] as const; })));
+  const plated = plates.length > 0;
   if (!plates.length) plates.push({ id: 1, name: '', locked: false, settings: {} });
   let setup: OpenedProject['setup'];
   const settingsFile = file('Metadata/project_settings.config');
   if (settingsFile) {
     let s: Record<string, string | string[]>;
     try { s = Object.assign(Object.create(null), JSON.parse(strFromU8(settingsFile))); } catch { throw new Error(DAMAGED); }
-    const known = (keys: string | undefined) => String(keys ?? '').split(';').filter((key) => s[key] !== undefined && /^\w+$/.test(key));
+    const strange = new Set<string>();
+    const known = (keys: string | undefined, has: (key: string) => boolean) => String(keys ?? '').split(';').filter((key) => s[key] !== undefined && /^\w+$/.test(key) && (has(key) || !strange.add(key)));
     const printer = library.printers.find((entry) => entry.name === s['printer_settings_id']);
     const filaments = [s['filament_settings_id'] ?? []].flat(), colours = [s['filament_colour'] ?? []].flat(), changed = [s['different_settings_to_system'] ?? []].flat();
     const process = String(s['print_settings_id'] ?? '');
     if (printer && printer.processes.includes(process) && filaments.length && filaments.length <= 16 && filaments.every((name) => printer.filaments.includes(name))) {
-      const pick = (keys: string | undefined): Settings => Object.fromEntries(known(keys).map((key) => [key, String([s[key]!].flat()[0] ?? '')]));
+      const pick = (keys: string | undefined): Settings => Object.fromEntries(known(keys, (key) => library.knows(key)).map((key) => [key, String([s[key]!].flat()[0] ?? '')]));
       if (changed[filaments.length + 1]) notes.add('Changes to the printer preset were not carried over.');
       // A list holds one value per filament, or one per filament and nozzle type; this says whose each is.
       const whose = [s['filament_self_index'] ?? []].flat();
-      const ofFilament = (index: number): Settings => Object.fromEntries(known(changed[index + 1]).map((key) => { const list = [s[key]!].flat(); return [key, list[list.length === filaments.length ? index : Math.max(0, whose.indexOf(String(index + 1)))] ?? list[0] ?? ''].map(String) as [string, string]; }));
-      setup = { printer: printer.name, process, bedType: String(s['curr_bed_type'] ?? 'Textured PEI Plate'), settings: pick(changed[0]), filaments: filaments.map((preset, index) => ({ preset, colour: (colours[index] ?? '#ffffff').slice(0, 7), settings: ofFilament(index) })) };
+      const ofFilament = (index: number): Settings => Object.fromEntries(known(changed[index + 1], (key) => !!filamentOption(library, key)).map((key) => { const list = [s[key]!].flat(); return [key, list[list.length === filaments.length ? index : Math.max(0, whose.indexOf(String(index + 1)))] ?? list[0] ?? ''].map(String) as [string, string]; }));
+      setup = { printer: printer.name, process, bedType: BEDS.find((bed) => bed === s['curr_bed_type']) ?? BEDS[0]!, settings: pick(changed[0]), filaments: filaments.map((preset, index) => ({ preset, colour: /^#[0-9a-f]{6}/i.exec(colours[index] ?? '')?.[0] ?? '#ffffff', settings: ofFilament(index) })) };
+      if (strange.size) notes.add(`Settings this version does not have were left out: ${[...strange].join(', ')}.`);
     } else notes.add('The file uses a printer or preset that is not in the library, so its print settings were not carried over.');
   }
   const bed = setup ? library.bedSize(library.printer(setup.printer)) : undefined;
@@ -166,12 +173,12 @@ export function readProject(library: PresetLibrary, bytes: Uint8Array): OpenedPr
     if (!object) {
       const node = all(config, 'object').find((entry) => entry.attrs['id'] === id), own = metadata(node), parts = all(node, 'part');
       object = {
-        id: nextId++, name: own['name'] || root.objects.get(id)?.attrs['name'] || 'Object', filament: slot(own['extruder']) ?? 1, settings: without(own, ['name', 'extruder']), instances: [],
+        id: nextId++, name: own['name'] || root.objects.get(id)?.attrs['name'] || 'Object', filament: slot(own['extruder']) ?? 1, settings: settings(own), instances: [],
         parts: collect(item.attrs['p:path'] ?? '3D/3dmodel.model', id, IDENTITY).map((piece, index): Part => {
           const entry = parts.find((candidate) => candidate.attrs['id'] === piece.id) ?? parts[index], m = metadata(entry), type = entry?.attrs['subtype'] as PartType, filament = slot(m['extruder']);
-          return { id: nextId++, name: m['name'] || `Part ${index + 1}`, type: PART_TYPES.includes(type) ? type : 'normal_part', mesh: piece.mesh, ...(piece.paint ? { paint: piece.paint } : {}), matrix: piece.matrix, settings: without(m, ['name', 'extruder', 'matrix', 'source_file', 'source_object_id', 'source_volume_id', 'source_offset_x', 'source_offset_y', 'source_offset_z']), ...(filament ? { filament } : {}) };
+          return { id: nextId++, name: m['name'] || `Part ${index + 1}`, type: PART_TYPES.includes(type) ? type : 'normal_part', mesh: piece.mesh, ...(piece.paint ? { paint: piece.paint } : {}), matrix: piece.matrix, settings: settings(m), ...(filament ? { filament } : {}) };
         }),
-        layerRanges: all(ranges.find((entry) => Number(entry.attrs['id']) === objects.size + 1), 'range').map((range) => ({ min: Number(range.attrs['min_z']), max: Number(range.attrs['max_z']), settings: Object.fromEntries(all(range, 'option').filter((o) => o.attrs['opt_key'] !== 'extruder' || o.text !== '0').map((o) => [o.attrs['opt_key']!, o.text])) })).filter((range) => Number.isFinite(range.min) && Number.isFinite(range.max)),
+        layerRanges: all(ranges.find((entry) => Number(entry.attrs['id']) === objects.size + 1), 'range').map((range) => ({ min: Number(range.attrs['min_z']), max: Number(range.attrs['max_z']), settings: Object.fromEntries(all(range, 'option').filter((o) => o.attrs['opt_key'] !== 'extruder' || o.text !== '0').map((o) => [o.attrs['opt_key']!, o.text] as const).filter(([key]) => library.knows(key))) })).filter((range) => Number.isFinite(range.min) && Number.isFinite(range.max)),
       };
       objects.set(id, object);
     }
@@ -183,5 +190,5 @@ export function readProject(library: PresetLibrary, bytes: Uint8Array): OpenedPr
   }
   if (!objects.size) throw new Error('The 3MF has nothing to print in it.');
   const title = all(root.model, 'metadata').find((node) => node.attrs['name'] === 'Title')?.text ?? '';
-  return { objects: [...objects.values()], plates, name: title, notes: [...notes], ...(setup ? { setup } : {}) };
+  return { objects: [...objects.values()], plates, plated, name: title, notes: [...notes], ...(setup ? { setup } : {}) };
 }

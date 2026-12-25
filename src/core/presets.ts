@@ -17,6 +17,9 @@ export interface PresetData {
 }
 const list = (value: Value | undefined): string[] => (value === undefined || value === '' ? [] : typeof value === 'string' ? [value] : value);
 
+/** Names its own presets still use and it renames as it reads them. */
+const OLD = ['layer_time_smoothing', 'layer_time_smoothing_threshold', 'only_one_wall_top', 'wall_infill_order'];
+
 export class PresetLibrary {
   private readonly resolved = new Map<string, Preset>();
   constructor(readonly data: PresetData) {}
@@ -26,6 +29,8 @@ export class PresetLibrary {
     if (!found) throw new Error(`Unknown printer "${name}".`);
     return found;
   }
+  /** Whether this is a setting the engine has. */
+  knows(key: string): boolean { return Object.hasOwn(this.data.options, key) || OLD.includes(key); }
   /** The preset with everything it inherits. Do not modify the result. */
   resolve(kind: PresetKind, name: string): Preset {
     const key = `${kind}/${name}`;

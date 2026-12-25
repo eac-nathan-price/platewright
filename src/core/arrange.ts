@@ -1,8 +1,8 @@
 import { instanceBounds } from './geometry';
 import type { Matrix, Project } from './types';
-export interface ArrangeOptions { bed: { width: number; depth: number }; spacing?: number; margin?: number }
+export interface ArrangeOptions { bed: { width: number; depth: number }; spacing?: number; margin?: number; /** Names a new plate. */ newId?: () => number }
 /** Places every instance in rows, largest first, starting new plates as needed. Locked plates keep theirs. */
-export function arrange(project: Project, { bed, spacing = 5, margin = 5 }: ArrangeOptions): Project {
+export function arrange(project: Project, { bed, spacing = 5, margin = 5, newId }: ArrangeOptions): Project {
   const boxes = project.objects.flatMap((object) => object.instances.filter((i) => !project.plates[i.plate]?.locked).map((instance) => {
     const b = instanceBounds(object, instance.matrix);
     return { id: instance.id, name: object.name, b, w: b.max[0] - b.min[0], d: b.max[1] - b.min[1] };
@@ -15,7 +15,7 @@ export function arrange(project: Project, { bed, spacing = 5, margin = 5 }: Arra
     let spot: { plate: number; x: number; y: number } | undefined;
     for (let at = 0; !spot; at++) {
       let plate = open[at];
-      if (!plate) { plates.push({ id: Math.max(0, ...plates.map((p) => p.id)) + 1, name: '', locked: false, settings: {} }); plate = { index: plates.length - 1, locked: false, rows: [] }; open.push(plate); }
+      if (!plate) { plates.push({ id: newId?.() ?? Math.max(0, ...plates.map((p) => p.id)) + 1, name: '', locked: false, settings: {} }); plate = { index: plates.length - 1, locked: false, rows: [] }; open.push(plate); }
       let row = plate.rows.find((r) => r.x + box.w <= width && box.d <= r.d);
       if (!row) { const last = plate.rows.at(-1), y = last ? last.y + last.d + spacing : 0; if (y + box.d > depth) continue; plate.rows.push((row = { y, d: box.d, x: 0 })); }
       spot = { plate: plate.index, x: row.x, y: row.y };

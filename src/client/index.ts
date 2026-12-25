@@ -11,22 +11,85 @@ export interface StudioSummary {
   objects: { id: number; name: string; copies: number; settings: Record<string, string>; parts: { id: number; name: string; type: string; settings: Record<string, string> }[] }[];
 }
 export type StudioShape = 'cube' | 'cylinder' | 'sphere' | 'cone';
+export type StudioPartType = 'normal_part' | 'negative_part' | 'modifier_part' | 'support_blocker' | 'support_enforcer';
+export type StudioPaintKind = 'color' | 'supports' | 'seam' | 'fuzzy_skin';
+/** A whole project as plain data, for an application that keeps the document itself. Matrices are column-major 4x4. */
+export interface StudioProject {
+  name: string; printer: string; process: string; bedType: string;
+  /** Changes over the process preset. */
+  settings: Record<string, string>;
+  filaments: { preset: string; colour: string; settings: Record<string, string> }[];
+  plates: { id: number; name: string; locked: boolean; settings: Record<string, string> }[];
+  objects: StudioProjectObject[];
+}
+export interface StudioProjectObject {
+  id: number; name: string; filament: number; settings: Record<string, string>;
+  layerRanges: { min: number; max: number; settings: Record<string, string> }[];
+  /** `matrix` is relative to the front left corner of the plate. */
+  instances: { id: number; plate: number; matrix: number[]; printable: boolean }[];
+  parts: StudioProjectPart[];
+}
+export interface StudioProjectPart {
+  id: number; name: string; type: StudioPartType; matrix: number[]; settings: Record<string, string>; filament?: number;
+  /** The names of the part's mesh and painting: see `data` and `load`. */
+  mesh: string; paint?: Partial<Record<StudioPaintKind, string>>;
+}
+/** What a project's names stand for: a mesh, or painting as text. The same content always has the same name unless `load` gave it another. */
+export type StudioData = { positions: Float32Array; indices: Uint32Array } | { paint: string };
+export interface StudioPrinter { name: string; model: string; nozzle: string; processes: string[]; filaments: string[]; defaultProcess: string; bed: { width: number; depth: number }; height: number }
+/** One setting as an interface shows it. `value` is text whatever the type. */
+export interface StudioSetting { key: string; label: string; page: string; group: string; type: 'choice' | 'switch' | 'number' | 'percent' | 'text'; unit?: string; min?: number; max?: number; choices?: [value: string, label: string][] }
+export interface StudioCatalog { beds: string[]; process: StudioSetting[]; filament: StudioSetting[] }
+/** `stops` is true when the project will not slice as it is. `fix` holds the project settings that resolve it. */
+export interface StudioProblem { message: string; stops: boolean; fix?: Record<string, string>; object?: number }
+/** Painted faces by state, as loose triangles in the part's own coordinates: nine numbers each. */
+export type StudioPainted = { state: number; positions: Float32Array }[];
+/** `at` is in the part's own coordinates, on its face number `face`. `radius` is in millimetres as printed; `scale` is the part's size on the plate. */
+export interface StudioStroke { kind: StudioPaintKind; state: number; shape: 'brush' | 'fill'; radius: number; scale: number; points: { face: number; at: [number, number, number] }[] }
+/** The moves of one plate, in print order. `feature` indexes `features`; 0 is travel. */
+export interface StudioToolpath {
+  starts: Float32Array; ends: Float32Array; feature: Uint8Array; filament: Uint8Array; width: Float32Array; height: Float32Array; speed: Float32Array;
+  features: string[]; layers: { z: number; first: number }[]; filamentMm: number;
+}
 export interface StudioCalls {
   summary(): StudioSummary;
-  printers(): { name: string; model: string; nozzle: string; processes: string[]; filaments: string[] }[];
+  printers(): StudioPrinter[];
+  /** Every setting a project or a filament can change. */
+  catalog(): StudioCatalog;
+  /** A preset's own values, by setting. */
+  preset(kind: 'process' | 'filament', name: string): Record<string, string>;
+  problems(): StudioProblem[];
+  /** Starts an empty project. */
+  clear(printer?: string): void;
+  /** The project as plain data. Meshes and painting are only named in it. */
+  project(): StudioProject;
+  /** Replaces the project. Answers the names it has no data for; if there are any, nothing has changed. */
+  load(project: StudioProject, data?: Record<string, StudioData>): string[];
+  data(names: string[]): Record<string, StudioData>;
   open(name: string, bytes: Uint8Array): { notes: string[] };
   setPrinter(name: string): void;
   setProcess(name: string): void;
   setFilament(slot: number, change: { preset?: string; colour?: string }): void;
   /** Changes settings for everything, or for the object or part with this id. `null` clears one. */
   set(settings: Record<string, string | null>, id?: number): void;
-  addVolume(object: number, type: 'modifier_part' | 'negative_part' | 'support_blocker' | 'support_enforcer' | 'normal_part', shape: StudioShape, size: [number, number, number], at: [number, number, number]): number;
+  /** Adds an object, in millimetres. Answers its id. */
+  addShape(shape: StudioShape, size: [number, number, number], plate?: number): number;
+  addVolume(object: number, type: StudioPartType, shape: StudioShape, size: [number, number, number], at: [number, number, number]): number;
+  /** Letters as a new object, or on top of `object` as a part of `type`. Answers the new object's or part's id. */
+  addText(text: string, options: { size: number; depth: number; plate?: number; object?: number; type?: StudioPartType }): number;
   remove(ids: number[]): void;
+  /** Cuts one copy across X, Y or Z, `at` millimetres from its plate's corner. Answers the ids of what is left. */
+  cut(object: number, instance: number, axis: 0 | 1 | 2, at: number, keep?: 'both' | 'above' | 'below'): number[];
+  /** Paints a part and answers all its painting of that kind. */
+  paint(part: number, stroke: StudioStroke): StudioPainted;
+  painted(part: number, kind: StudioPaintKind): StudioPainted;
   arrange(): void;
   undo(): void;
   redo(): void;
   slice(plate?: number): StudioSlice;
   cancel(): void;
+  /** The moves of a plate in the last slice. */
+  toolpath(plate: number): StudioToolpath;
   /** The project as a 3MF. */
   save(): Uint8Array;
 }
@@ -44,15 +107,18 @@ export interface ConnectOptions {
   headless?: boolean;
   /** A `?v=` value, so a new release is not read from an old cache. */
   version?: string;
+  /** Where `bambu-slicer.js` is served, if this page already has the same engine elsewhere. Must be this page's own origin. */
+  engine?: string;
   timeoutMs?: number;
 }
-const CALLS: (keyof StudioCalls)[] = ['summary', 'printers', 'open', 'setPrinter', 'setProcess', 'setFilament', 'set', 'addVolume', 'remove', 'arrange', 'undo', 'redo', 'slice', 'cancel', 'save'];
+const CALLS: (keyof StudioCalls)[] = ['summary', 'printers', 'catalog', 'preset', 'problems', 'clear', 'project', 'load', 'data', 'open', 'setPrinter', 'setProcess', 'setFilament', 'set', 'addShape', 'addVolume', 'addText', 'remove', 'cut', 'paint', 'painted', 'arrange', 'undo', 'redo', 'slice', 'cancel', 'toolpath', 'save'];
 
 /** Opens the studio inside `host` and resolves once it is ready. */
 export function connectStudio(host: HTMLElement, options: ConnectOptions): Promise<StudioClient> {
   const frame = host.ownerDocument.createElement('iframe'), url = new URL('index.html', new URL(options.base, host.ownerDocument.baseURI));
   url.searchParams.set('embed', options.headless ? 'headless' : 'full');
   if (options.version) url.searchParams.set('v', options.version);
+  if (options.engine) url.searchParams.set('engine', new URL(options.engine, host.ownerDocument.baseURI).href);
   frame.src = url.href;
   frame.title = '3D print studio';
   frame.allow = 'fullscreen; cross-origin-isolated';

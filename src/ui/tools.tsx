@@ -1,7 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { FontLoader } from 'three/addons/loaders/FontLoader.js';
-import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
-import { instanceBounds, weld, withPaint, type Mesh, type PaintKind, type PartType, type Project, type StudioSession } from '../core';
+import { instanceBounds, withPaint, type PaintKind, type PartType, type Project, type StudioSession } from '../core';
 import { IconButton } from './icons';
 import type { Brush, Viewport } from './viewport';
 type Object3 = Project['objects'][number];
@@ -56,26 +54,12 @@ export function MeasureBar({ view }: { view: Viewport }) {
   return <div class="tools second" role="status" aria-label="Measure"><span>{text}</span></div>;
 }
 
-let font: Promise<ReturnType<FontLoader['parse']>> | undefined;
-/** Raised letters, `size` tall and `depth` thick. */
-async function textMesh(text: string, size: number, depth: number): Promise<Mesh> {
-  font ??= import('./font/helvetiker_bold.json').then((data) => new FontLoader().parse(data.default as never));
-  const letters = await font, missing = [...text].find((letter) => !(letter in letters.data.glyphs));
-  if (missing) throw new Error(`The font has no "${missing}".`);
-  const shape = new TextGeometry(text, { font: letters, size, depth, curveSegments: 6, bevelEnabled: false }), flat = shape.index ? shape.toNonIndexed() : shape;
-  try { return weld(flat.getAttribute('position').array as Float32Array); } finally { shape.dispose(); flat.dispose(); }
-}
 export function TextBar({ session, object, instance, plate, fail, onAdd }: { session: StudioSession; object?: Object3; instance?: Object3['instances'][number]; plate: number; fail: (message: string) => void; onAdd: (selection: { object: number; part?: number }) => void }) {
   const [text, setText] = useState(''), [size, setSize] = useState(10), [depth, setDepth] = useState(2), [as, setAs] = useState<'object' | PartType>('object'), box = useRef<HTMLInputElement>(null);
   useEffect(() => box.current?.focus(), []);
   const add = async () => {
     try {
-      const mesh = await textMesh(text.trim(), size, depth), name = text.trim();
-      if (as === 'object' || !object || !instance) { onAdd({ object: session.addMesh(name, mesh, plate) }); return; }
-      const { min, max } = instanceBounds(object, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-      // On the top face; a cut-out goes into it.
-      const centred = [0, 1].map((axis) => { let low = Infinity, high = -Infinity; for (let i = axis; i < mesh.positions.length; i += 3) { low = Math.min(low, mesh.positions[i]!); high = Math.max(high, mesh.positions[i]!); } return (low + high) / 2; });
-      onAdd({ object: object.id, part: session.addPart(object.id, as, mesh, name, { x: (min[0] + max[0]) / 2 - centred[0]!, y: (min[1] + max[1]) / 2 - centred[1]!, z: max[2] - (as === 'normal_part' ? 0.05 : depth - 0.05) }) });
+      onAdd(await (await import('../text')).addText(session, text, { size, depth, plate, ...(as === 'object' || !object || !instance ? {} : { object: object.id, type: as }) }));
     } catch (error) { fail((error as Error).message); }
   };
   const amount = (label: string, value: number, set: (value: number) => void) => <label>{label}<input type="number" min={0.2} step="any" value={value} aria-label={`Text ${label.toLowerCase()} in mm`} onChange={(e) => { const v = e.currentTarget.valueAsNumber; if (v > 0) set(v); else e.currentTarget.value = String(value); }} /></label>;

@@ -1,6 +1,6 @@
 {
   "name": "thin-slice",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A 3D print studio that runs in the browser: arrange plates, edit modifier volumes, slice and preview. Usable with its own interface or headless.",
   "private": true,
   "license": "AGPL-3.0-or-later",

@@ -1,5 +1,6 @@
 export * from './types';
 export * from './presets';
+export * from './catalog';
 export * from './config';
 export * from './project-file';
 export * from './slice';

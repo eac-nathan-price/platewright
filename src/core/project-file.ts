@@ -28,7 +28,7 @@ function meshXml({ positions, indices }: Mesh, paint: Paint = {}): string {
 
 /** Writes the project as a 3MF the engine and desktop slicers of its family can open. */
 export function writeProject(library: PresetLibrary, project: Project): Uint8Array {
-  const bed = library.bedSize(library.printer(project.printer));
+  const bed = library.bedSize(library.printer(project.printer)), usual = project.settings['layer_height'] ?? String(library.resolve('process', project.process)['layer_height']);
   let nextId = 1;
   const resources: string[] = [], items: string[] = [], objects: string[] = [], ranges: string[] = [];
   const members = project.plates.map(() => [] as string[]);
@@ -51,7 +51,8 @@ export function writeProject(library: PresetLibrary, project: Project): Uint8Arr
       items.push(`<item objectid="${id}" transform="${transform(instance.matrix, origin.x, origin.y)}" printable="${instance.printable ? 1 : 0}"/>`);
       plate.push(`<model_instance>${meta('object_id', id)}${meta('instance_id', index)}${meta('identify_id', identify++)}</model_instance>`);
     });
-    if (object.layerRanges.length) ranges.push(`<object id="${order + 1}">${object.layerRanges.map((range) => `<range min_z="${num(range.min)}" max_z="${num(range.max)}">${Object.entries({ extruder: '0', ...range.settings }).map(([key, value]) => `<option opt_key="${escape(key)}">${escape(value)}</option>`).join('')}</range>`).join('')}</object>`);
+    // The engine stops dead at a range that does not say its layer height.
+    if (object.layerRanges.length) ranges.push(`<object id="${order + 1}">${object.layerRanges.map((range) => `<range min_z="${num(range.min)}" max_z="${num(range.max)}">${Object.entries({ extruder: '0', layer_height: object.settings['layer_height'] ?? usual, ...range.settings }).map(([key, value]) => `<option opt_key="${escape(key)}">${escape(value)}</option>`).join('')}</range>`).join('')}</object>`);
   });
   const plates = project.plates.map((plate, index) => `<plate>${meta('plater_id', index + 1)}${meta('plater_name', plate.name)}${meta('locked', plate.locked)}${metas(plate.settings)}${members[index]!.join('')}</plate>`);
   const files: Zippable = {

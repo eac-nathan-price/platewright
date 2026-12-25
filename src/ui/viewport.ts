@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { corners, instanceBounds, paintBrush, paintedPieces, paintFill, plateOrigin, readPaint, withPaint, type Matrix, type Mesh, type PaintKind, type Part, type StudioSession, type Toolpath } from '../core';
+import { instanceBounds, paintBrush, paintedFaces, paintFill, plateOrigin, type Matrix, type Mesh, type PaintKind, type Part, type StudioSession, type Toolpath } from '../core';
 
 /** The tools that move things with handles. The others have bars of their own. */
 export type Tool = 'move' | 'rotate' | 'scale';
@@ -85,9 +85,7 @@ export class Viewport {
     return g;
   }
   private overlay(part: Part, marks: Marks): Map<number, THREE.BufferGeometry> {
-    const points = new Map<number, number[]>();
-    for (const [triangle, text] of marks) paintedPieces(readPaint(text), corners(part.mesh, triangle), (state, shape) => { let list = points.get(state); if (!list) points.set(state, (list = [])); for (const corner of shape) list.push(...corner); });
-    return new Map([...points].map(([state, list]) => { const g = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(list, 3)); g.computeVertexNormals(); return [state, g] as const; }));
+    return new Map(paintedFaces(part.mesh, marks).map(({ state, positions }) => { const g = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(positions, 3)); g.computeVertexNormals(); return [state, g] as const; }));
   }
   /** The camera's view of the pointer: the nearest solid part under it. */
   private under(event: PointerEvent): THREE.Intersection | undefined {
@@ -108,7 +106,7 @@ export class Viewport {
     this.hover(event);
     const at = hit.object.worldToLocal(hit.point.clone()).toArray(), scale = Math.cbrt(Math.abs(hit.object.matrixWorld.determinant())), before = part.paint?.[brush.kind];
     const marks = brush.shape === 'fill' ? paintFill(part.mesh, before, hit.faceIndex, 30, brush.state) : paintBrush(part.mesh, before, hit.faceIndex, at, brush.radius / scale, brush.state);
-    this.session.editPart(brush.state ? 'Paint' : 'Erase paint', part.id, ({ paint, ...p }) => { const next = withPaint(paint, brush.kind, marks); return next ? { ...p, paint: next } : p; }, `stroke-${this.drag}`);
+    this.session.paint(part.id, brush.kind, brush.state, marks, `stroke-${this.drag}`);
     return true;
   }
   /** Turns painting on with this brush, or off. */

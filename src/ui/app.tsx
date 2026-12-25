@@ -1,8 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks';
 import * as THREE from 'three';
-import { boxMesh, coneMesh, cylinderMesh, filamentsUsed, instanceBounds, plateGcode, readToolpath, sphereMesh, writeProject, type Mesh, type PartType, type Project, type Settings, type SliceOutcome, type StudioSession, type Toolpath } from '../core';
+import { BEDS, boxMesh, coneMesh, cylinderMesh, FILAMENT_ROWS, filamentOption, filamentsUsed, filamentValue, instanceBounds, PAGES, plateGcode, processRows, readToolpath, sphereMesh, valueAt, writeProject, type Mesh, type Page, type PartType, type Project, type Settings, type SliceOutcome, type StudioSession, type Toolpath } from '../core';
 import { Icon, IconButton, IconMenu, type IconName } from './icons';
-import { duration, FILAMENT_ROWS, filamentValue, PAGES, rows, valueAt, type Page } from './settings';
 import { CutBar, MeasureBar, PaintBar, TextBar } from './tools';
 import { featureColour, Viewport, type Selection, type Tool } from './viewport';
 
@@ -10,7 +9,7 @@ export interface StudioProps { session: StudioSession; canSlice: boolean; onProg
 const SHAPES: [string, IconName, () => Mesh][] = [['Cube', 'cube', () => boxMesh(20, 20, 20)], ['Cylinder', 'cylinder', () => cylinderMesh(10, 20)], ['Sphere', 'sphere', () => sphereMesh(10)], ['Cone', 'cone', () => coneMesh(10, 20)]];
 const VOLUMES: [PartType, string][] = [['modifier_part', 'Modifier'], ['negative_part', 'Cut-out'], ['support_blocker', 'Support blocker'], ['support_enforcer', 'Support enforcer'], ['normal_part', 'Solid part']];
 const HANDLES = [['move', 'Move', 'M'], ['rotate', 'Rotate', 'R'], ['scale', 'Scale', 'S']] as const, WORK = [['paint', 'Paint', 'N'], ['cut', 'Cut', 'C'], ['text', 'Text', 'T'], ['measure', 'Measure', 'U']] as const;
-const BEDS = ['Textured PEI Plate', 'High Temp Plate', 'Cool Plate', 'Engineering Plate', 'Supertack Plate'];
+const duration = (seconds: number): string => { const m = Math.max(1, Math.round(seconds / 60)), h = Math.floor(m / 60); return h ? `${h} h ${m % 60} min` : `${m} min`; };
 const short = (preset: string) => preset.split(' @')[0]!;
 function download(name: string, file: Uint8Array): void {
   const url = URL.createObjectURL(new Blob([file as BlobPart])), link = document.createElement('a');
@@ -170,7 +169,7 @@ function FilamentSettings({ session, at, onClose }: { session: StudioSession; at
   return <section class="process">
     <h2>Filament {at + 1}: {short(slot.preset)}</h2>
     <IconButton icon="back" label="Back to process settings" onClick={onClose}>Back to process settings</IconButton>
-    <div class="settings">{FILAMENT_ROWS.map(([group, keys]) => <><h3>{group}</h3>{keys.map(([key, label]) => <Setting key={key} label={label} option={library.data.options[key] ?? library.data.options[key.replace(/^filament_/, '')]} value={filamentValue(library, slot, key)} own={slot.settings[key] !== undefined}
+    <div class="settings">{FILAMENT_ROWS.map(([group, keys]) => <><h3>{group}</h3>{keys.map(([key, label]) => <Setting key={key} label={label} option={filamentOption(library, key)} value={filamentValue(library, slot, key)} own={slot.settings[key] !== undefined}
       set={(value) => session.edit('Filament setting', (p) => ({ ...p, filaments: p.filaments.map((f, i) => (i === at ? { ...f, settings: changed(f.settings, key, value) } : f)) }))} />)}</>)}</div>
   </section>;
 }
@@ -178,7 +177,7 @@ function FilamentSettings({ session, at, onClose }: { session: StudioSession; at
 function Process({ session, object, part }: { session: StudioSession; object?: Project['objects'][number]; part?: Project['objects'][number]['parts'][number] }) {
   const { project, library } = session, [page, setPage] = useState<Page>('Quality'), [find, setFind] = useState(''), [scope, setScope] = useState<'project' | 'selection'>('project');
   useEffect(() => { if (part && part.type !== 'normal_part') setScope('selection'); }, [part?.id]);
-  const list = useMemo(() => rows(library, project), [library, project.process]), local = scope === 'selection' && !!object;
+  const list = useMemo(() => processRows(library, project), [library, project.process]), local = scope === 'selection' && !!object;
   const shown = list.filter((r) => (find ? `${r.label} ${r.key}`.toLowerCase().includes(find.toLowerCase()) : r.page === page) && !(local && r.page === 'Other'));
   const set = (key: string, value: string | undefined) => {
     const apply = (settings: Settings) => changed(settings, key, value);

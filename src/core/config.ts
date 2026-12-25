@@ -2,7 +2,8 @@ import type { Preset, PresetLibrary, Value } from './presets';
 import type { Project, Settings } from './types';
 
 const META = new Set(['name', 'from', 'type', 'instantiation', 'setting_id', 'description', 'compatible_printers', 'compatible_printers_condition', 'compatible_prints', 'compatible_prints_condition', 'filament_id', 'version']);
-const settingsOf = (preset: Preset): Preset => Object.fromEntries(Object.entries(preset).filter(([key]) => !META.has(key)));
+/** What a preset sets, without what it says about itself. */
+export const settingsOf = (preset: Preset): Preset => Object.fromEntries(Object.entries(preset).filter(([key]) => !META.has(key)));
 
 /** Lays edited values over a preset; an edit to a list option applies to every entry in it. */
 function override(preset: Preset, edits: Settings): Preset {
